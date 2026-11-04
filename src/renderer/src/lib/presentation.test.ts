@@ -5,6 +5,7 @@ import type {
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
+  applyRemoteCommand,
   applyStep,
   createPresentationExit,
   isControlActivationKey,
@@ -73,6 +74,16 @@ describe("presenting", () => {
     expect(applyStep(2, "next", 3)).toBe(2);
     expect(applyStep(0, "previous", 3)).toBe(0);
     expect(applyStep(1, "last", 3)).toBe(2);
+  });
+
+  it("applies phone commands within the deck", () => {
+    expect(applyRemoteCommand(1, { type: "next" }, 3)).toBe(2);
+    expect(applyRemoteCommand(1, { type: "previous" }, 3)).toBe(0);
+    expect(applyRemoteCommand(0, { type: "previous" }, 3)).toBe(0);
+    expect(applyRemoteCommand(2, { type: "next" }, 3)).toBe(2);
+    expect(applyRemoteCommand(1, { type: "select", index: -2 }, 3)).toBe(0);
+    expect(applyRemoteCommand(1, { type: "select", index: 9 }, 3)).toBe(2);
+    expect(applyRemoteCommand(0, { type: "next" }, 0)).toBe(0);
   });
 
   it("finds a slide on screen from the viewport", () => {

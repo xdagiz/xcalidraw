@@ -8,6 +8,8 @@ import {
 } from "@excalidraw/excalidraw";
 import type { ExcalidrawFrameElement } from "@excalidraw/excalidraw/element/types";
 import type { AppState, ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
+import { REMOTE_MAX_SLIDE_NAME_LENGTH } from "@shared/remote";
+import type { RemoteStatus } from "@shared/remote";
 import {
   ArrowLeftIcon,
   ArrowRightIcon,
@@ -16,17 +18,20 @@ import {
   Minimize2Icon,
   MoonIcon,
   PlusIcon,
+  SmartphoneIcon,
   SunIcon,
   WandIcon,
 } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { RefObject } from "react";
 
+import { RemotePanel } from "@/components/presentation-remote";
 import { Button } from "@/components/ui/button";
 import { useTheme } from "@/hooks/use-theme";
 import {
   SLIDE_HEIGHT,
   SLIDE_WIDTH,
+  applyRemoteCommand,
   applyStep,
   createPresentationExit,
   isControlActivationKey,
@@ -314,6 +319,34 @@ export function Presenter({
   const [idle, setIdle] = useState(false);
   const leftFullscreenAt = useRef(0);
   const overBar = useRef(false);
+  const [remoteOpen, setRemoteOpen] = useState(false);
+  const [remote, setRemote] = useState<RemoteStatus>({ running: false });
+
+  useEffect(() => window.api.remote.onStatus(setRemote), []);
+
+  useEffect(() => {
+    return () => {
+      void window.api.remote.stop().catch(() => undefined);
+    };
+  }, []);
+
+  useEffect(
+    () =>
+      window.api.remote.onCommand((command) =>
+        setIndex((current) => applyRemoteCommand(current, command, slides.length)),
+      ),
+    [slides.length],
+  );
+
+  useEffect(() => {
+    if (!remote.running) return;
+    window.api.remote.reportState({
+      index,
+      slideNames: slides.map((item, position) =>
+        slideName(item, position).slice(0, REMOTE_MAX_SLIDE_NAME_LENGTH),
+      ),
+    });
+  }, [index, remote.running, slides]);
 
   // No UI, frames clipped; everything goes back on exit.
   useLayoutEffect(() => {
@@ -454,6 +487,11 @@ export function Presenter({
         return;
       }
       event.stopPropagation();
+      if (event.key === "Escape" && remoteOpen) {
+        event.preventDefault();
+        setRemoteOpen(false);
+        return;
+      }
       if (event.key === "h" || event.key === "H") setBarHidden((hidden) => !hidden);
       if (event.key === "f" || event.key === "F") toggleFullscreen();
       const step = stepForKey(event.key);
@@ -466,9 +504,9 @@ export function Presenter({
     };
     window.addEventListener("keydown", handleKey, true);
     return () => window.removeEventListener("keydown", handleKey, true);
-  }, [onExit, slides.length, toggleFullscreen]);
+  }, [onExit, remoteOpen, slides.length, toggleFullscreen]);
 
-  const showBar = !barHidden && !idle;
+  const showBar = !barHidden && (!idle || remoteOpen);
 
   const toggleLaser = () => {
     api.setActiveTool({ type: laser ? "hand" : "laser" });
@@ -495,6 +533,25 @@ export function Presenter({
           showBar ? "opacity-100" : "pointer-events-none opacity-0"
         }`}
       >
+        {remoteOpen && (
+          <div
+            id="presenter-remote-panel"
+            data-presenter-bar
+            onPointerEnter={() => {
+              overBar.current = true;
+            }}
+            onPointerLeave={() => {
+              overBar.current = false;
+            }}
+            className={showBar ? "pointer-events-auto" : "pointer-events-none"}
+          >
+            <RemotePanel
+              status={remote}
+              slideCount={slides.length}
+              onClose={() => setRemoteOpen(false)}
+            />
+          </div>
+        )}
         <div
           data-presenter-bar
           onPointerEnter={() => {
@@ -545,6 +602,17 @@ export function Presenter({
             onClick={toggleTheme}
           >
             {theme === "dark" ? <SunIcon /> : <MoonIcon />}
+          </Button>
+          <Button
+            variant={remote.running ? "secondary" : "ghost"}
+            size="icon-sm"
+            title="Phone remote"
+            aria-label="Phone remote"
+            aria-expanded={remoteOpen}
+            aria-controls="presenter-remote-panel"
+            onClick={() => setRemoteOpen((open) => !open)}
+          >
+            <SmartphoneIcon />
           </Button>
           <Button
             variant="ghost"

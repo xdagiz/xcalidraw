@@ -2,6 +2,7 @@ import type {
   ExcalidrawElement,
   ExcalidrawFrameElement,
 } from "@excalidraw/excalidraw/element/types";
+import type { RemoteCommand } from "@shared/remote";
 
 export const SLIDE_WIDTH = 1280;
 export const SLIDE_HEIGHT = 720;
@@ -80,6 +81,12 @@ const STEPS: Record<Exclude<SlideStep, "exit">, (index: number, count: number) =
 
 export const applyStep = (index: number, step: Exclude<SlideStep, "exit">, count: number) =>
   STEPS[step](index, count);
+
+export const applyRemoteCommand = (index: number, command: RemoteCommand, count: number) => {
+  if (count === 0) return 0;
+  if (command.type === "select") return Math.min(Math.max(command.index, 0), count - 1);
+  return applyStep(index, command.type, count);
+};
 
 // Where a slide sits on screen, relative to the canvas container.
 export const slideRect = (

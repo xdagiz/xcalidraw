@@ -144,6 +144,10 @@ export const detailFor = (details: ErrorDetails): string => {
     if (details.reason === "disk-full") return "The disk is full. Free up space and try again.";
     if (details.reason === "port-in-use")
       return "Another app is using the agent port. Close it and try again.";
+    if (details.reason === "no-lan-address")
+      return "Connect this computer to Wi-Fi or a private network, then try again.";
+    if (details.reason === "remote-full")
+      return "Up to four phones can connect at once. Disconnect one first.";
     if (details.reason === "watcher-failed")
       return "Changes on disk may not appear. Try reopening the folder.";
     return "Something went wrong with file access. Try again.";

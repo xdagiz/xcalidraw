@@ -59,7 +59,9 @@ export type ErrorDetails =
         | "disk-full"
         | "io"
         | "watcher-failed"
-        | "port-in-use";
+        | "port-in-use"
+        | "no-lan-address"
+        | "remote-full";
     }
   | { code: "CANCELLED"; reason: "user-cancelled" | "suppressed" };
 
@@ -153,6 +155,8 @@ const UNKNOWN_REASONS: ReadonlySet<string> = new Set([
   "io",
   "watcher-failed",
   "port-in-use",
+  "no-lan-address",
+  "remote-full",
 ]);
 
 const CANCELLED_REASONS: ReadonlySet<string> = new Set(["user-cancelled", "suppressed"]);

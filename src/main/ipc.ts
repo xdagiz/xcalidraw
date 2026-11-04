@@ -424,7 +424,7 @@ export const shouldQuitAfterFatal = (now = Date.now()) => {
   return previous === 0 || now - previous >= 60_000;
 };
 
-const handle = <K extends ChannelName>(
+export const handle = <K extends ChannelName>(
   channel: K,
   operation: ChannelMap[K]["operation"],
   listener: (
@@ -437,7 +437,7 @@ const handle = <K extends ChannelName>(
   );
 };
 
-const on = (
+export const on = (
   channel: string,
   listener: (event: Electron.IpcMainEvent, ...args: unknown[]) => void,
 ) => {

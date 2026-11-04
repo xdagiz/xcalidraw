@@ -22,6 +22,14 @@ import {
   LIBRARY_RETURNED,
   MCP_REQUEST,
   MCP_RESPONSE,
+  REMOTE_ADD_PHONE,
+  REMOTE_ADDRESSES,
+  REMOTE_COMMAND,
+  REMOTE_DISCONNECT,
+  REMOTE_START,
+  REMOTE_STATE,
+  REMOTE_STATUS,
+  REMOTE_STOP,
   SETTINGS_GET,
   SETTINGS_SET,
   STORE_DELETE,
@@ -56,6 +64,7 @@ import type {
   WatcherErrorEvent,
   WindowCloseRequest,
 } from "@shared/ipc";
+import type { RemoteCommand, RemoteStatus } from "@shared/remote";
 import { contextBridge, ipcRenderer } from "electron";
 
 import { NativeApi } from "./types";
@@ -185,6 +194,24 @@ const api: NativeApi = {
       };
       ipcRenderer.on(MCP_REQUEST, listener);
       return () => ipcRenderer.removeListener(MCP_REQUEST, listener);
+    },
+  },
+  remote: {
+    addresses: () => invoke(REMOTE_ADDRESSES),
+    start: (address) => invoke(REMOTE_START, address),
+    addPhone: () => invoke(REMOTE_ADD_PHONE),
+    stop: () => invoke(REMOTE_STOP),
+    disconnect: () => invoke(REMOTE_DISCONNECT),
+    reportState: (state) => ipcRenderer.send(REMOTE_STATE, state),
+    onStatus: (cb) => {
+      const listener = (_event: Electron.IpcRendererEvent, payload: RemoteStatus) => cb(payload);
+      ipcRenderer.on(REMOTE_STATUS, listener);
+      return () => ipcRenderer.removeListener(REMOTE_STATUS, listener);
+    },
+    onCommand: (cb) => {
+      const listener = (_event: Electron.IpcRendererEvent, payload: RemoteCommand) => cb(payload);
+      ipcRenderer.on(REMOTE_COMMAND, listener);
+      return () => ipcRenderer.removeListener(REMOTE_COMMAND, listener);
     },
   },
   contextMenu: {

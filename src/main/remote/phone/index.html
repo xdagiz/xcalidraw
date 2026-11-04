@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#111111" />
+    <title>xcalidraw remote</title>
+    <link rel="stylesheet" href="/app.css" />
+  </head>
+  <body>
+    <main class="app">
+      <section id="view-connecting" class="view view-connecting" aria-labelledby="connecting-title">
+        <p class="brand">xcalidraw remote</p>
+        <div class="notice">
+          <h1 id="connecting-title">Connecting</h1>
+          <p id="connecting-message" class="muted"></p>
+          <button id="retry" class="button retry" type="button" hidden>Try again</button>
+        </div>
+      </section>
+
+      <section id="view-remote" class="view view-remote" aria-label="Slide remote">
+        <p id="connection-status" class="sr-only" role="status">Connected</p>
+
+        <progress
+          id="slide-progress"
+          class="progress"
+          max="1"
+          value="0"
+          aria-hidden="true"
+        ></progress>
+
+        <header class="bar">
+          <button id="open-slides" class="bar-button" type="button" aria-haspopup="dialog">
+            <svg class="bar-icon" viewBox="0 0 20 20" aria-hidden="true" focusable="false">
+              <path d="M7 5h9M7 10h9M7 15h9M4 5h.01M4 10h.01M4 15h.01" />
+            </svg>
+            <span>Slides</span>
+          </button>
+          <p id="slide-counter" class="counter"></p>
+        </header>
+
+        <div class="stage">
+          <h1 id="current-slide" class="current" aria-live="polite">Waiting for the presenter</h1>
+        </div>
+
+        <div class="controls">
+          <button id="previous" class="control" type="button" aria-label="Previous slide">
+            <svg class="icon" viewBox="0 0 20 20" aria-hidden="true" focusable="false">
+              <path d="M12.5 4.5 7 10l5.5 5.5" />
+            </svg>
+          </button>
+          <button id="next" class="control control-next" type="button" aria-label="Next slide">
+            <svg class="icon" viewBox="0 0 20 20" aria-hidden="true" focusable="false">
+              <path d="M7.5 4.5 13 10l-5.5 5.5" />
+            </svg>
+          </button>
+        </div>
+
+        <dialog id="slide-sheet" class="sheet" aria-labelledby="sheet-title">
+          <div class="sheet-head">
+            <h2 id="sheet-title" class="sheet-title">Slides</h2>
+            <button id="dismiss-slides" class="sheet-close" type="button" aria-label="Close slides">
+              <svg class="icon" viewBox="0 0 20 20" aria-hidden="true" focusable="false">
+                <path d="m5 5 10 10M15 5 5 15" />
+              </svg>
+            </button>
+          </div>
+          <ol id="slide-list" class="slides"></ol>
+          <p id="slides-empty" class="sheet-empty" hidden>No slides yet.</p>
+        </dialog>
+      </section>
+
+      <section id="view-ended" class="view view-ended" aria-labelledby="ended-title">
+        <p class="brand">xcalidraw remote</p>
+        <div class="notice">
+          <h1 id="ended-title">Session ended</h1>
+          <p id="ended-message" class="muted"></p>
+        </div>
+      </section>
+    </main>
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>

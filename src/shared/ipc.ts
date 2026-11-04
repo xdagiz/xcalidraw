@@ -1,5 +1,6 @@
 import { codedError } from "./errors";
 import type { RendererSafeError } from "./errors";
+import type { RemoteStatus } from "./remote";
 
 export const FILE_NOT_FOUND_MESSAGE = "File not found";
 const COPY_EXT = ".excalidraw";
@@ -84,6 +85,11 @@ export type ChannelMap = {
     result: void;
     operation: "unexpected";
   };
+  "remote:addresses": { args: []; result: string[]; operation: "unexpected" };
+  "remote:start": { args: [address: string]; result: RemoteStatus; operation: "unexpected" };
+  "remote:add-phone": { args: []; result: RemoteStatus; operation: "unexpected" };
+  "remote:stop": { args: []; result: RemoteStatus; operation: "unexpected" };
+  "remote:disconnect": { args: []; result: RemoteStatus; operation: "unexpected" };
 };
 
 export type ChannelName = keyof ChannelMap;

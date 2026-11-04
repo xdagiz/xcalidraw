@@ -53,6 +53,7 @@ import {
   isUnattributedAccessGranted,
   type FileAccessType,
 } from "./permissions";
+import { registerRemote } from "./remote";
 import { applyTheme, getSettings, setSettings, applyWindowBgColor } from "./settings";
 import { getLastOpenedFileId, getRecentFileIds } from "./store";
 import { pruneThumbnailCache, readThumbnailRecords, writeThumbnailRecord } from "./thumbnails";
@@ -623,6 +624,7 @@ void app.whenReady().then(async () => {
       return info;
     },
   });
+  registerRemote();
 
   const info = await getDrawings();
 

@@ -18,6 +18,7 @@ import type {
   WatcherErrorEvent,
   WindowCloseRequest,
 } from "@shared/ipc";
+import type { RemoteCommand, RemotePresentationState, RemoteStatus } from "@shared/remote";
 
 export type ContextMenuItem = { id: string; label: string };
 export type FileRecoverChoice = "recover" | "discard" | "cancel";
@@ -80,6 +81,16 @@ export interface NativeApi {
     onRequest: (
       handler: (name: string, args: Record<string, unknown>) => Promise<unknown>,
     ) => () => void;
+  };
+  remote: {
+    addresses: () => Promise<string[]>;
+    start: (address: string) => Promise<RemoteStatus>;
+    addPhone: () => Promise<RemoteStatus>;
+    stop: () => Promise<RemoteStatus>;
+    disconnect: () => Promise<RemoteStatus>;
+    reportState: (state: RemotePresentationState) => void;
+    onStatus: (callback: (status: RemoteStatus) => void) => () => void;
+    onCommand: (callback: (command: RemoteCommand) => void) => () => void;
   };
   contextMenu: {
     show: (items: ContextMenuItem[], x: number, y: number) => Promise<string | null>;
