@@ -45,6 +45,11 @@ import { TreeContainer, TreeRow, useFileTree, type FileTreeItem } from "@/compon
 import { UpdateIndicator } from "@/components/update-indicator";
 import { useExpandedFolders } from "@/hooks/use-expanded-folders";
 import { toAppError, type AppError } from "@/lib/app-error";
+import {
+  registerSidebarDropSurface,
+  resolveSidebarDropHit,
+  type SidebarDropHit,
+} from "@/lib/drop-surface";
 import { remapId } from "@/lib/entry-tree";
 import { formatRelativeTimeShort } from "@/lib/relative-time";
 import { useStore } from "@/lib/store";
@@ -225,6 +230,7 @@ export const AppSidebar = ({ onOpenSettings }: { onOpenSettings: () => void }) =
   const [freshDrawingId, setFreshDrawingId] = useState<string | null>(null);
   const [clipboard, setClipboard] = useState<TreeClipboard>(null);
   const [dragPreview, setDragPreview] = useState<DragPreview | null>(null);
+  const [externalDrop, setExternalDrop] = useState<{ parentId: string | null } | null>(null);
   const renameValueRef = useRef<string>("");
   const listRef = useRef<HTMLDivElement | null>(null);
   const treeItemsRef = useRef(treeItems);
@@ -306,6 +312,45 @@ export const AppSidebar = ({ onOpenSettings }: { onOpenSettings: () => void }) =
       },
     };
   }, []);
+
+  const externalDropHit = useCallback((clientX: number, clientY: number): SidebarDropHit | null => {
+    const viewport = contentRef.current;
+    if (!viewport) return null;
+    const panel = viewport.closest('[data-slot="sidebar-container"], [data-slot="sidebar"]');
+    if (!panel) return null;
+    const viewportRect = viewport.getBoundingClientRect();
+
+    return resolveSidebarDropHit({
+      panel: panel.getBoundingClientRect(),
+      viewport: viewportRect,
+      listTop: listRef.current?.getBoundingClientRect().top ?? viewportRect.top,
+      rows: treeItemsRef.current.map((row) => ({
+        id: row.id,
+        kind: row.entry.kind,
+        parentId: row.entry.parentId,
+      })),
+      rowHeight: TREE_ROW_HEIGHT,
+      clientX,
+      clientY,
+    });
+  }, []);
+
+  useEffect(() => {
+    registerSidebarDropSurface({
+      hitTest: externalDropHit,
+      hover: (hit) =>
+        setExternalDrop((current) => {
+          if (hit === null) return current === null ? current : null;
+          return current?.parentId === hit.parentId ? current : { parentId: hit.parentId };
+        }),
+      reveal: (parentId) => {
+        if (parentId === null) return;
+        expandIds([...ancestorIdsOf(parentId), parentId]);
+      },
+    });
+
+    return () => registerSidebarDropSurface(null);
+  }, [expandIds, externalDropHit]);
 
   const stopDragScroll = useCallback(() => {
     dragPointerX.current = null;
@@ -913,11 +958,14 @@ export const AppSidebar = ({ onOpenSettings }: { onOpenSettings: () => void }) =
       ? firstVisibleRow + visibleRowCount
       : Math.max(firstVisibleRow + visibleRowCount, focusedTreeRow + 1);
   const visibleTreeItems = treeItems.slice(virtualStart, virtualEnd);
-  const hoveredParentId = dragPreview && !dragPreview.outside ? dragPreview.parentId : null;
-  const dropAllowed =
-    dragPreview !== null &&
-    !dragPreview.outside &&
-    canReparent(dragPreview.sourceId, hoveredParentId, entries).ok;
+  const hoveredParentId = dragPreview
+    ? dragPreview.outside
+      ? null
+      : dragPreview.parentId
+    : (externalDrop?.parentId ?? null);
+  const dropAllowed = dragPreview
+    ? !dragPreview.outside && canReparent(dragPreview.sourceId, hoveredParentId, entries).ok
+    : externalDrop !== null;
   const dropFolderId = dropAllowed ? hoveredParentId : null;
   let dropRegion: { top: number; height: number } | null = null;
   if (dropFolderId !== null) {

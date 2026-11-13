@@ -1,12 +1,15 @@
-import { MAX_DRAWING_CONTENT_BYTES, validateDrawingRecord } from "@shared/ipc";
+import { assertDrawingJson } from "@shared/drawing-content";
+import { EXCALIDRAW_EXT, isExcalidrawFileName } from "@shared/drawing-path";
+import { MAX_DRAWING_CONTENT_BYTES, nextCopyName } from "@shared/ipc";
+
+import { toAppError } from "@/lib/app-error";
 
 export const MAX_DROP_FILES = 50;
-
-const SCENE_EXTENSION = ".excalidraw";
-const JSON_EXTENSION_PATTERN = /\.json$/i;
+export const MAX_IMPORT_NAME_ATTEMPTS = 5;
 
 export type DroppedFile = {
   name: string;
+  size: number;
   text: () => Promise<string>;
 };
 
@@ -25,32 +28,24 @@ export type DropParseResult = {
   rejected: DropRejection[];
 };
 
-export const isSceneFile = (name: string) => /\.excalidraw$/i.test(name.trim());
-
-const isSceneCandidate = (name: string) => {
-  const trimmed = name.trim();
-  return isSceneFile(trimmed) || JSON_EXTENSION_PATTERN.test(trimmed);
-};
+export const isSceneFile = (name: string) => isExcalidrawFileName(name.trim());
 
 export const sceneFileName = (name: string) => {
   const stem = name
     .trim()
     .replace(/\.excalidraw$/i, "")
-    .replace(JSON_EXTENSION_PATTERN, "")
     .trim();
-  return `${stem || "Untitled"}${SCENE_EXTENSION}`;
+  return `${stem || "Untitled"}${EXCALIDRAW_EXT}`;
 };
 
-export const uniqueImportName = (taken: readonly string[], name: string) => {
-  const siblings = new Set(taken);
-  if (!siblings.has(name)) return name;
-
-  const stem = name.replace(/\.excalidraw$/i, "");
-  for (let index = 1; ; index += 1) {
-    const candidate = `${stem} copy${index === 1 ? "" : ` ${index}`}${SCENE_EXTENSION}`;
-    if (!siblings.has(candidate)) return candidate;
-  }
-};
+export const uniqueImportName = (taken: readonly string[], name: string) =>
+  taken.includes(name)
+    ? nextCopyName(
+        taken.map((sibling) => ({ name: sibling })),
+        name,
+        "file",
+      )
+    : name;
 
 const isSceneRecord = (value: unknown) => {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
@@ -65,13 +60,7 @@ export const readSceneDraft = (name: string, text: string): SceneDraft | DropRej
 
   let parsed: unknown;
   try {
-    parsed = JSON.parse(text);
-  } catch {
-    return { name, reason: "Not a valid drawing file" };
-  }
-
-  try {
-    validateDrawingRecord(parsed);
+    parsed = assertDrawingJson(text);
   } catch (error) {
     return {
       name,
@@ -86,6 +75,31 @@ export const readSceneDraft = (name: string, text: string): SceneDraft | DropRej
 
 export const isDropRejection = (value: SceneDraft | DropRejection): value is DropRejection =>
   "reason" in value;
+
+export type SceneDraftResult = { id: string; name: string } | { name: string; reason: string };
+
+export const importSceneDraft = async (
+  draft: SceneDraft,
+  taken: string[],
+  create: (name: string) => Promise<string | null>,
+  attemptsLeft = MAX_IMPORT_NAME_ATTEMPTS,
+): Promise<SceneDraftResult> => {
+  const name = uniqueImportName(taken, draft.name);
+
+  let id: string | null;
+  try {
+    id = await create(name);
+  } catch (error) {
+    const appError = toAppError(error, "create");
+    if (appError.reason === "exists" && attemptsLeft > 1) {
+      taken.push(name);
+      return importSceneDraft(draft, taken, create, attemptsLeft - 1);
+    }
+    return { name: draft.name, reason: appError.detail };
+  }
+
+  return id === null ? { name: draft.name, reason: "Couldn’t save the drawing" } : { id, name };
+};
 
 export const readDroppedScenes = async (
   files: readonly DroppedFile[],
@@ -102,8 +116,13 @@ export const readDroppedScenes = async (
   }
 
   for (const file of accepted) {
-    if (!isSceneCandidate(file.name)) {
+    if (!isSceneFile(file.name)) {
       rejected.push({ name: file.name, reason: "Only .excalidraw files can be imported" });
+      continue;
+    }
+
+    if (file.size > MAX_DRAWING_CONTENT_BYTES) {
+      rejected.push({ name: file.name, reason: "Drawing is too large to import" });
       continue;
     }
 

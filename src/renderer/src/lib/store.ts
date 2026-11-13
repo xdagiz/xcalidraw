@@ -23,7 +23,7 @@ import { saveErrorToastId, toAppError, type AppError } from "@/lib/app-error";
 import { createConflictResolver } from "@/lib/conflict-resolution";
 import { reduceEntries, removeKey, type ExternalConflict } from "@/lib/conflicts";
 import type { SaveOrigin } from "@/lib/drawing-session";
-import { readDroppedScenes, uniqueImportName, type DroppedFile } from "@/lib/drop-import";
+import { importSceneDraft, readDroppedScenes, type DroppedFile } from "@/lib/drop-import";
 import {
   applySubtreeDelete,
   applySubtreeRemap,
@@ -177,6 +177,12 @@ export type ImportFailure = {
   reason: string;
 };
 
+export type ImportDropOpenPolicy = "auto" | "always" | "never";
+
+export type ImportDropOptions = {
+  open?: ImportDropOpenPolicy;
+};
+
 export type ImportResult = {
   imported: ImportedEntry[];
   failed: ImportFailure[];
@@ -229,6 +235,7 @@ export type State = {
   importFileDrops: (
     parentId: string | null,
     files: readonly DroppedFile[],
+    options?: ImportDropOptions,
   ) => Promise<ImportResult>;
   createAndOpenEntry: (
     parentId: string | null,
@@ -301,6 +308,7 @@ export const useStore = create<State>((set, get) => {
   });
 
   let filesRevision = -1;
+  let dropImportInFlight = false;
 
   const persistDrawingToDisk = async (id: string, content: string, origin: SaveOrigin) => {
     try {
@@ -782,33 +790,46 @@ export const useStore = create<State>((set, get) => {
       return entry.id;
     },
 
-    importFileDrops: async (parentId, files) => {
-      const { drafts, rejected } = await readDroppedScenes(files);
-      const failed = [...rejected];
-      const imported: ImportedEntry[] = [];
-      const taken = get()
-        .entries.filter((entry) => entry.parentId === parentId && entry.kind === "file")
-        .map((entry) => entry.name);
+    importFileDrops: async (parentId, files, options) => {
+      const root = get().drawings?.path ?? null;
+      dropImportInFlight = true;
 
-      for (const draft of drafts) {
-        const name = uniqueImportName(taken, draft.name);
-        try {
-          const id = await get().createFileWithContent(parentId, name, draft.content);
-          if (id === null) {
-            failed.push({ name: draft.name, reason: "Couldn’t save the drawing" });
-            continue;
+      try {
+        const { drafts, rejected } = await readDroppedScenes(files);
+        const failed = [...rejected];
+        const imported: ImportedEntry[] = [];
+        const taken = get()
+          .entries.filter((entry) => entry.parentId === parentId && entry.kind === "file")
+          .map((entry) => entry.name);
+
+        for (const draft of drafts) {
+          const outcome = await importSceneDraft(draft, taken, (name) =>
+            get().createFileWithContent(parentId, name, draft.content),
+          );
+          if ("reason" in outcome) {
+            failed.push(outcome);
+          } else {
+            taken.push(outcome.name);
+            imported.push(outcome);
           }
-          taken.push(name);
-          imported.push({ id, name });
-        } catch (error) {
-          failed.push({ name: draft.name, reason: toAppError(error, "create").detail });
         }
+
+        const first = imported[0];
+        const policy = options?.open ?? "auto";
+        const openFirst =
+          first !== undefined &&
+          (policy === "always" || (policy === "auto" && get().openFileId === null));
+        if (first && openFirst) {
+          const setOpenFileId = get().setOpenFileId;
+          await (root === null ? setOpenFileId(first.id) : setOpenFileId(first.id, root)).catch(
+            () => false,
+          );
+        }
+
+        return { imported, failed };
+      } finally {
+        dropImportInFlight = false;
       }
-
-      const first = imported[0];
-      if (first && get().openFileId === null) await get().setOpenFileId(first.id);
-
-      return { imported, failed };
     },
 
     createAndOpenEntry: async (parentId, kind, requestedName) => {
@@ -1019,6 +1040,16 @@ export const useStore = create<State>((set, get) => {
     },
 
     pickAndSwitchFolder: async () => {
+      if (dropImportInFlight) {
+        toast.add({
+          title: "Import in progress",
+          description:
+            "Wait for the dropped drawings to finish importing before switching folders.",
+          type: "warning",
+        });
+        return false;
+      }
+
       const ok = await get().ensureCleanOrConfirm("switch");
       if (!ok) return false;
 
