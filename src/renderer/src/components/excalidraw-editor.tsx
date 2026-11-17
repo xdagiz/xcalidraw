@@ -2,6 +2,7 @@ import {
   CaptureUpdateAction,
   DefaultSidebar,
   Excalidraw,
+  MainMenu,
   Sidebar,
   WelcomeScreen,
   restoreAppState,
@@ -26,9 +27,11 @@ import {
   ArrowLeftIcon,
   FilePlus2Icon,
   FolderOpen,
+  MoonIcon,
   PresentationIcon,
   RefreshCwIcon,
   SearchIcon,
+  SunIcon,
   TriangleAlertIcon,
 } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -166,6 +169,7 @@ const SIDEBAR_TOGGLE_ICONS = {
 export const ExcalidrawEditor = ({ fileId }: Props) => {
   const theme = useTheme();
   const { toggleSidebar, open } = useSidebar();
+  const updateSettings = useStore((s) => s.updateSettings);
   const createAndOpenEntry = useStore((s) => s.createAndOpenEntry);
   const pickAndSwitchFolder = useStore((s) => s.pickAndSwitchFolder);
   const setOpenFileId = useStore((s) => s.setOpenFileId);
@@ -603,6 +607,14 @@ export const ExcalidrawEditor = ({ fileId }: Props) => {
     openRef.current = open;
   }, [open]);
 
+  const toggleTheme = useCallback(() => {
+    void updateSettings({ theme: theme === "dark" ? "light" : "dark" });
+  }, [theme, updateSettings]);
+
+  useHotkey("Alt+Shift+D", toggleTheme, {
+    enabled: !settingsDialogOpen && !paletteOpen && !editorPaletteOpen && !searchOpen,
+  });
+
   useHotkey(
     "Mod+S",
     () => {
@@ -829,6 +841,22 @@ export const ExcalidrawEditor = ({ fileId }: Props) => {
             </WelcomeShared>
           )}
           {editorReady && <EditorCommandPalette />}
+          <MainMenu>
+            <MainMenu.DefaultItems.SaveToActiveFile />
+            <MainMenu.DefaultItems.Export />
+            <MainMenu.DefaultItems.CommandPalette className="highlighted" />
+            <MainMenu.DefaultItems.SearchMenu />
+            <MainMenu.DefaultItems.Help />
+            <MainMenu.DefaultItems.ClearCanvas />
+            <MainMenu.Item
+              icon={theme === "dark" ? <SunIcon size={16} /> : <MoonIcon size={16} />}
+              onSelect={toggleTheme}
+            >
+              {theme === "dark" ? "Light mode" : "Dark mode"}
+            </MainMenu.Item>
+            <MainMenu.Separator />
+            <MainMenu.DefaultItems.ChangeCanvasBackground />
+          </MainMenu>
           <DefaultSidebar>
             {excalidrawApi && (
               <>
