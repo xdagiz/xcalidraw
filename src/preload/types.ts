@@ -19,7 +19,7 @@ import type {
   WindowCloseRequest,
 } from "@shared/ipc";
 
-export type ContextMenuItem = { id: string; label: string };
+export type ContextMenuItem = { id: string; label: string; checked?: boolean };
 export type FileRecoverChoice = "recover" | "discard" | "cancel";
 export type FileChangedChoice = "reload" | "overwrite" | "cancel";
 export type StoreKey = keyof StoreType;

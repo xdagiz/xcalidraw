@@ -129,6 +129,13 @@ describe("flattenVisibleEntries", () => {
     ]);
   });
 
+  it("scopes to direct children of a root folder", () => {
+    const flat = flattenVisibleEntries(childIndex, new Set(["alpha"]), "alpha");
+
+    expect(flat.map((row) => row.entry.id)).toEqual(["alpha/nested", "alpha/one.excalidraw"]);
+    expect(flat.every((row) => row.level === 0)).toBe(true);
+  });
+
   it("recurses into nested expanded folders", () => {
     const flat = flattenVisibleEntries(childIndex, new Set(["alpha", "alpha/nested"]));
 
@@ -279,6 +286,12 @@ describe("dropParentAtOffset", () => {
     expect(dropParentAtOffset(rows, 28, 28)).toBe("notes");
     expect(dropParentAtOffset(rows, -1, 28)).toBeNull();
     expect(dropParentAtOffset(rows, 56, 28)).toBeNull();
+  });
+
+  it("targets the scoped root past the list", () => {
+    expect(dropParentAtOffset(rows, -1, 28, "notes")).toBe("notes");
+    expect(dropParentAtOffset(rows, 56, 28, "notes")).toBe("notes");
+    expect(dropParentAtOffset([], 0, 28, "notes")).toBe("notes");
   });
 });
 

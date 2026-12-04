@@ -279,6 +279,7 @@ export const isUnsaved = (fileId: string, state: UnsavedSource) =>
   state.getSession(fileId)?.isDirty() ?? state.rawDirtyById[fileId] !== undefined;
 
 export const useStore = create<State>((set, get) => {
+  let settingsRequest = 0;
   const {
     gateConflictedSave,
     recoverMissingOpenFile,
@@ -1033,10 +1034,20 @@ export const useStore = create<State>((set, get) => {
     },
 
     updateSettings: async (updated) => {
-      const settings = await window.api.settings.update(updated);
-      writeStoredTheme(window.localStorage, settings.theme);
-      set({ settings });
-      return true;
+      const request = ++settingsRequest;
+      const previous = get().settings;
+      set({ settings: { ...previous, ...updated } });
+      try {
+        const settings = await window.api.settings.update(updated);
+        if (request === settingsRequest) {
+          writeStoredTheme(window.localStorage, settings.theme);
+          set({ settings });
+        }
+        return true;
+      } catch (error) {
+        if (request === settingsRequest) set({ settings: previous });
+        throw error;
+      }
     },
 
     pickAndSwitchFolder: async () => {

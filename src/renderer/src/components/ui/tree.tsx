@@ -27,6 +27,8 @@ export type FileTreeInstance = TreeInstance<FileTreePayload>;
 
 type TreeIdsUpdate = string[] | ((old: string[]) => string[]);
 
+export const FLAT_EXPANDED_ITEMS: string[] = [];
+
 type UseFileTreeConfig = {
   childIndex: Map<string | null, FileEntry[]>;
   expandedItems: string[];
@@ -34,6 +36,8 @@ type UseFileTreeConfig = {
   selectedItems: string[];
   onSelectedItemsChange: (items: TreeIdsUpdate) => void;
   onPrimaryAction: (item: FileTreeItem) => void;
+  rootFolderId?: string | null;
+  flat?: boolean;
 };
 
 export type FileTreeRow = {
@@ -61,6 +65,8 @@ export const useFileTree = ({
   selectedItems,
   onSelectedItemsChange,
   onPrimaryAction,
+  rootFolderId = null,
+  flat = false,
 }: UseFileTreeConfig): UseFileTreeResult => {
   const entriesById = useMemo(() => {
     const map = new Map<string, FileEntry>();
@@ -86,19 +92,22 @@ export const useFileTree = ({
   );
 
   const [focusedId, setFocusedId] = useState<string | null>(null);
+  const rootItemId = rootFolderId ?? "";
   const tree = useTree<FileTreePayload>({
-    rootItemId: "",
+    rootItemId,
     getItemName: (item) => {
       const name = item.getItemData()?.name ?? "";
       return stripExcalidraw(name);
     },
-    isItemFolder: (item) => item.getItemData()?.kind === "directory",
+    isItemFolder: (item) => !flat && item.getItemData()?.kind === "directory",
     dataLoader: {
       getItem: (itemId) => resolveEntry(itemId),
       getChildren: (itemId) =>
-        (childIndex.get(itemId === "" ? null : itemId) ?? []).map((entry) => entry.id),
+        (childIndex.get(itemId === rootItemId ? rootFolderId : itemId) ?? []).map(
+          (entry) => entry.id,
+        ),
     },
-    state: { expandedItems, selectedItems },
+    state: { expandedItems: flat ? FLAT_EXPANDED_ITEMS : expandedItems, selectedItems },
     setExpandedItems: onExpandedItemsChange,
     setSelectedItems: onSelectedItemsChange,
     onPrimaryAction,
@@ -113,14 +122,22 @@ export const useFileTree = ({
 
   useEffect(() => {
     tree.rebuildTree();
-  }, [tree, childIndex]);
+  }, [tree, childIndex, rootFolderId, flat]);
+
+  useEffect(() => {
+    tree.applySubStateUpdate("focusedItem", () => null);
+  }, [tree, rootFolderId, flat]);
 
   const rowsCache = useRef(new Map<string, FileTreeRow>());
   const rows = useMemo<FileTreeRow[]>(() => {
     const expandedSet = new Set(expandedItems);
     const prevCache = rowsCache.current;
     const nextCache = new Map<string, FileTreeRow>();
-    const nextRows = flattenVisibleEntries(childIndex, expandedSet).map(
+    const nextRows = flattenVisibleEntries(
+      childIndex,
+      flat ? new Set<string>() : expandedSet,
+      rootFolderId,
+    ).map(
       ({ entry, level, posInSet, setSize, isExpanded }) => {
         const isFocused = focusedId === entry.id;
         const cached = prevCache.get(entry.id);
@@ -154,7 +171,7 @@ export const useFileTree = ({
     );
     rowsCache.current = nextCache;
     return nextRows;
-  }, [childIndex, expandedItems, focusedId, tree]);
+  }, [childIndex, expandedItems, focusedId, flat, rootFolderId, tree]);
 
   return { tree, rows };
 };
@@ -166,6 +183,7 @@ export const TreeContainer = ({
   dragging,
   onKeyDown,
   onContextMenu,
+  label = "Drawings",
   children,
 }: {
   tree: FileTreeInstance;
@@ -174,9 +192,10 @@ export const TreeContainer = ({
   dragging?: boolean;
   onKeyDown?: KeyboardEventHandler<HTMLDivElement>;
   onContextMenu?: MouseEventHandler<HTMLDivElement>;
+  label?: string;
   children: ReactNode;
 }) => {
-  const { onKeyDown: treeOnKeyDown, ...containerProps } = tree.getContainerProps("Drawings");
+  const { onKeyDown: treeOnKeyDown, ...containerProps } = tree.getContainerProps(label);
 
   return (
     <div
@@ -238,7 +257,7 @@ export const TreeRow = ({
   }
 
   const rowClassName =
-    "group/row relative flex h-7 w-full items-center gap-1.5 rounded-md pr-2 transition-colors outline-hidden hover:bg-sidebar-accent/60 focus-within:z-10 has-[:focus-visible]:ring-1.5 has-[:focus-visible]:ring-sidebar-ring data-[active=true]:bg-sidebar-accent data-[cut=true]:opacity-50 data-[dragging=true]:opacity-0";
+    "group/row relative flex h-7 w-full items-center gap-1.5 rounded-md pr-2 pl-2 transition-colors outline-hidden hover:bg-sidebar-accent/60 focus-within:z-10 has-[:focus-visible]:ring-1.5 has-[:focus-visible]:ring-sidebar-ring data-[active=true]:bg-sidebar-accent data-[cut=true]:opacity-50 data-[dragging=true]:opacity-0";
 
   if (isFolder) {
     return (
@@ -305,7 +324,7 @@ export const TreeRow = ({
       data-dragging={isDragging ? "true" : undefined}
       onContextMenu={onContextMenu}
       onPointerDown={onPointerDown}
-      className="group/row relative flex h-7 w-full items-center gap-1.5 rounded-md pr-2 outline-hidden focus-within:z-10 has-[:focus-visible]:ring-1.5 has-[:focus-visible]:ring-sidebar-ring data-[cut=true]:opacity-50 data-[dragging=true]:opacity-0"
+      className="group/row relative flex h-7 w-full items-center gap-1.5 rounded-md pr-2 pl-2 outline-hidden focus-within:z-10 has-[:focus-visible]:ring-1.5 has-[:focus-visible]:ring-sidebar-ring data-[cut=true]:opacity-50 data-[dragging=true]:opacity-0"
     >
       <span
         aria-hidden

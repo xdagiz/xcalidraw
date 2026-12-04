@@ -43,6 +43,27 @@ describe("thumbnail store", () => {
     expect(listener).toHaveBeenCalled();
   });
 
+  it("keeps records outside a partial subset unless pruning is requested", async () => {
+    const deps = makeDeps();
+    const store = createThumbnailStore(deps);
+    const record = (fileId: string): ThumbnailRecord => ({
+      fileId,
+      mtimeMs: 100,
+      size: 10,
+      ino: "1",
+      dev: "1",
+      ...pair,
+    });
+    deps.apiFetch.mockResolvedValue([record("a.excalidraw"), record("b.excalidraw")]);
+
+    await store.hydrate([entry("a.excalidraw"), entry("b.excalidraw")]);
+    store.syncWithEntries([entry("a.excalidraw")], { prune: false });
+    expect(store.getRecord("b.excalidraw")?.light).toBe(pair.light);
+
+    store.syncWithEntries([entry("a.excalidraw")]);
+    expect(store.getRecord("b.excalidraw")).toBeUndefined();
+  });
+
   it("syncWithEntries enqueues exactly the stale set and skips fresh records", async () => {
     const deps = makeDeps();
     const store = createThumbnailStore(deps);

@@ -1,10 +1,12 @@
 import type { FileEntry } from "@shared/ipc";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type { ResolvedTheme } from "@/lib/theme";
 import { pickThumbnailVariant, thumbnails } from "@/lib/thumbnails";
 
 const REFRESH_INTERVAL_MS = 60_000;
+const HYDRATION_RETRY_MS = 1_000;
+const MAX_HYDRATION_RETRIES = 2;
 let activeHydrations = 0;
 
 export type ThumbnailPreview = {
@@ -100,24 +102,54 @@ export const useThumbnailVisibility = (): ((
 };
 
 export const useThumbnailHydration = (files: FileEntry[]) => {
+  const signature = useMemo(
+    () =>
+      files
+        .map((entry) => `${entry.id}:${entry.modifiedAt}:${entry.size}:${entry.ino}:${entry.dev}`)
+        .join("|"),
+    [files],
+  );
+  const hydrated = useRef<string | null>(null);
+  const filesRef = useRef(files);
   useEffect(() => {
-    const current = files.filter((entry) => entry.kind === "file");
-    if (current.length === 0) return undefined;
+    filesRef.current = files;
+  }, [files]);
+  useEffect(() => {
+    if (hydrated.current === signature) return undefined;
+    const current = filesRef.current.filter((entry) => entry.kind === "file");
+    if (current.length === 0) {
+      hydrated.current = signature;
+      return undefined;
+    }
 
     activeHydrations += 1;
-    void thumbnails
-      .hydrate(current)
-      .then(() => {
-        thumbnails.syncWithEntries(current);
-      })
-      .catch((error) => console.error("thumbnail hydration failed", error));
+    let cancelled = false;
+    let retryTimer: number | undefined;
+
+    const attempt = (retries: number) => {
+      void thumbnails.hydrate(current).then(
+        () => {
+          if (cancelled) return;
+          hydrated.current = signature;
+          thumbnails.syncWithEntries(current, { prune: false });
+        },
+        (error) => {
+          console.error("thumbnail hydration failed", error);
+          if (cancelled || retries >= MAX_HYDRATION_RETRIES) return;
+          retryTimer = window.setTimeout(() => attempt(retries + 1), HYDRATION_RETRY_MS);
+        },
+      );
+    };
+    attempt(0);
 
     return () => {
+      cancelled = true;
+      if (retryTimer !== undefined) window.clearTimeout(retryTimer);
       activeHydrations -= 1;
       if (activeHydrations <= 0) {
         activeHydrations = 0;
         thumbnails.cancelPending();
       }
     };
-  }, [files]);
+  }, [signature]);
 };

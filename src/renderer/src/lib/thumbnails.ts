@@ -27,7 +27,7 @@ export type ThumbnailStore = {
   isPending: (fileId: string) => boolean;
   subscribe: (listener: () => void) => () => void;
   hydrate: (entries: FileEntry[]) => Promise<void>;
-  syncWithEntries: (entries: FileEntry[]) => void;
+  syncWithEntries: (entries: FileEntry[], opts?: { prune?: boolean }) => void;
   setVisible: (fileId: string, visible: boolean) => void;
   force: (entry: FileEntry) => void;
   cancelPending: () => void;
@@ -245,27 +245,29 @@ export const createThumbnailStore = (deps: ThumbnailStoreDeps): ThumbnailStore =
       return task;
     },
 
-    syncWithEntries: (entries) => {
+    syncWithEntries: (entries, { prune = true } = {}) => {
       const present = new Set<string>();
       for (const entry of entries) {
         if (entry.kind !== "file") continue;
         present.add(entry.id);
       }
 
-      for (const id of records.keys()) {
-        if (!present.has(id)) records.delete(id);
-      }
+      if (prune) {
+        for (const id of records.keys()) {
+          if (!present.has(id)) records.delete(id);
+        }
 
-      for (const id of known.keys()) {
-        if (!present.has(id)) known.delete(id);
-      }
+        for (const id of known.keys()) {
+          if (!present.has(id)) known.delete(id);
+        }
 
-      for (const id of queue.keys()) {
-        if (!present.has(id)) queue.delete(id);
-      }
+        for (const id of queue.keys()) {
+          if (!present.has(id)) queue.delete(id);
+        }
 
-      for (const id of overflow.keys()) {
-        if (!present.has(id)) overflow.delete(id);
+        for (const id of overflow.keys()) {
+          if (!present.has(id)) overflow.delete(id);
+        }
       }
 
       while (records.size > 1000) {

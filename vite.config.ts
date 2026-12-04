@@ -39,6 +39,7 @@ export default defineConfig({
     ignorePatterns: [
       "out",
       "dist",
+      ".agents/skills",
       "pnpm-lock.yaml",
       "LICENSE.md",
       "tsconfig.json",
@@ -60,7 +61,13 @@ export default defineConfig({
       es2024: true,
       node: true,
     },
-    ignorePatterns: ["**/node_modules", "**/dist", "**/out", "**/components/ui"],
+    ignorePatterns: [
+      "**/node_modules",
+      "**/dist",
+      "**/out",
+      "**/components/ui",
+      "**/.agents/skills",
+    ],
     globals: {
       AudioWorkletGlobalScope: "readonly",
       AudioWorkletProcessor: "readonly",
