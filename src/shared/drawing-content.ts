@@ -19,4 +19,6 @@ export const assertDrawingJson = (content: string) => {
       reason: "invalid-record",
     });
   }
+
+  return parsed;
 };
