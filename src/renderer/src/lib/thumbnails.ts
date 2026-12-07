@@ -156,11 +156,14 @@ export const createThumbnailStore = (deps: ThumbnailStoreDeps): ThumbnailStore =
       console.error(`thumbnail generation failed for ${entry.id}`, error);
     } finally {
       inFlight.delete(entry.id);
-      if (completed) {
-        const latest = known.get(entry.id);
-        if (latest && myEpoch === epoch && !covers(records.get(entry.id), latest)) {
-          if (tryEnqueueEntry(latest)) slotPump.kick();
-        }
+      const latest = known.get(entry.id);
+      if (
+        latest &&
+        (myEpoch !== epoch || completed) &&
+        !covers(records.get(entry.id), latest) &&
+        tryEnqueueEntry(latest)
+      ) {
+        slotPump.kick();
       }
     }
   };
@@ -197,7 +200,7 @@ export const createThumbnailStore = (deps: ThumbnailStoreDeps): ThumbnailStore =
       } while (queue.size > 0);
     } finally {
       running = false;
-      if (queue.size > 0 && myEpoch === epoch) slotPump.kick();
+      if (queue.size > 0) slotPump.kick();
     }
   };
 

@@ -115,10 +115,14 @@ export const useThumbnailHydration = (files: FileEntry[]) => {
     filesRef.current = files;
   }, [files]);
   useEffect(() => {
-    if (hydrated.current === signature) return undefined;
     const current = filesRef.current.filter((entry) => entry.kind === "file");
+    if (hydrated.current === signature) {
+      thumbnails.syncWithEntries(current, { prune: false });
+      return undefined;
+    }
     if (current.length === 0) {
       hydrated.current = signature;
+      thumbnails.syncWithEntries(current, { prune: false });
       return undefined;
     }
 

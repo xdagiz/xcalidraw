@@ -160,6 +160,32 @@ describe("thumbnail store", () => {
     expect(store.getRecord("bad.excalidraw")).toBeUndefined();
   });
 
+  it("requeues visible work when a cancelled generation for the same file finishes", async () => {
+    const deps = makeDeps();
+    let releaseFirst: (() => void) | undefined;
+    deps.generate.mockImplementationOnce(
+      () =>
+        new Promise<ThumbnailPair>((resolvePromise) => {
+          releaseFirst = () => resolvePromise(pair);
+        }),
+    );
+    const store = createThumbnailStore(deps);
+    const target = entry("returning.excalidraw");
+
+    store.setVisible(target.id, true);
+    store.syncWithEntries([target]);
+    await vi.waitFor(() => expect(releaseFirst).toBeDefined());
+
+    store.cancelPending();
+    store.syncWithEntries([target]);
+    releaseFirst?.();
+
+    await vi.waitFor(() => {
+      expect(deps.generate).toHaveBeenCalledTimes(2);
+      expect(store.getRecord(target.id)).toBeDefined();
+    });
+  });
+
   it("cancelPending stops the queue before later jobs run", async () => {
     const deps = makeDeps();
     let releaseFirst: (() => void) | undefined;

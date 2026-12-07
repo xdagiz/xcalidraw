@@ -12,15 +12,7 @@ import {
   SearchIcon,
   SettingsIcon,
 } from "lucide-react";
-import {
-  Fragment,
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { EmptyDrawings } from "@/components/empty-drawings";
 import {
@@ -186,6 +178,7 @@ export const AppSidebar = ({ onOpenSettings }: { onOpenSettings: () => void }) =
 
   const contentRef = useRef<HTMLDivElement | null>(null);
   const revealedFileId = useRef<string | null>(null);
+  const handledOpenFileId = useRef<string | null | undefined>(undefined);
   const [bottomFade, setBottomFade] = useState(false);
   const [scrollMetrics, setScrollMetrics] = useState({ top: 0, height: 0 });
 
@@ -268,9 +261,24 @@ export const AppSidebar = ({ onOpenSettings }: { onOpenSettings: () => void }) =
   });
 
   useEffect(() => {
-    if (!openFileId || entries.length === 0) return;
-    expandIds(ancestorIdsOf(openFileId));
-  }, [openFileId, expandIds, entries.length]);
+    let frame: number | undefined;
+    if (handledOpenFileId.current !== openFileId) {
+      if (!openFileId) {
+        handledOpenFileId.current = null;
+      } else if (entries.length > 0) {
+        expandIds(ancestorIdsOf(openFileId));
+        if (isDetailed) {
+          frame = requestAnimationFrame(() => {
+            handledOpenFileId.current = openFileId;
+            navigateToFolder(parentFolderOf(openFileId, entriesById));
+          });
+        }
+      }
+    }
+    return () => {
+      if (frame !== undefined) cancelAnimationFrame(frame);
+    };
+  }, [openFileId, expandIds, entries.length, entriesById, isDetailed, navigateToFolder]);
 
   useEffect(() => {
     if (!openFileId) revealedFileId.current = null;
@@ -729,7 +737,7 @@ export const AppSidebar = ({ onOpenSettings }: { onOpenSettings: () => void }) =
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerup", finish);
         window.removeEventListener("pointercancel", finish);
-        window.removeEventListener("keydown", onKey);
+        window.removeEventListener("keydown", onKey, true);
         if (active) document.body.style.cursor = previousCursor;
         clearExpandTimer();
         if (dragCleanup.current === cleanup) dragCleanup.current = null;
@@ -771,7 +779,7 @@ export const AppSidebar = ({ onOpenSettings }: { onOpenSettings: () => void }) =
       window.addEventListener("pointermove", onMove);
       window.addEventListener("pointerup", finish);
       window.addEventListener("pointercancel", finish);
-      window.addEventListener("keydown", onKey);
+      window.addEventListener("keydown", onKey, true);
     },
     [expandIds, hitAtClientPoint, renamingId, stopDragScroll, updateScrollMetrics],
   );
@@ -970,7 +978,8 @@ export const AppSidebar = ({ onOpenSettings }: { onOpenSettings: () => void }) =
         if (!newId) return;
         if (kind === "file") setFreshDrawingId(newId);
 
-        expandIds(ancestorIdsOf(newId));
+        if (isDetailed && parentId !== activeFolderId) navigateToFolder(parentId);
+        else expandIds(ancestorIdsOf(newId));
         setRenameError(null);
         setRenamingId(newId);
       } catch (error) {
@@ -978,7 +987,15 @@ export const AppSidebar = ({ onOpenSettings }: { onOpenSettings: () => void }) =
         toast.add({ title: appError.title, description: appError.message, type: "error" });
       }
     },
-    [createEntry, expandIds, handleRename, renamingId],
+    [
+      activeFolderId,
+      createEntry,
+      expandIds,
+      handleRename,
+      isDetailed,
+      navigateToFolder,
+      renamingId,
+    ],
   );
 
   const openRootMenu = useCallback(
@@ -1181,7 +1198,11 @@ export const AppSidebar = ({ onOpenSettings }: { onOpenSettings: () => void }) =
   }, [updateScrollMetrics]);
 
   const focusedTreeRow = treeItems.findIndex((row) => row.isFocused);
-  const { start: virtualStart, end: virtualEnd } = visibleRowWindow({
+  const {
+    start: virtualStart,
+    end: virtualEnd,
+    separateFocusedIndex,
+  } = visibleRowWindow({
     scrollTop: scrollMetrics.top,
     viewportHeight: scrollMetrics.height,
     rowCount: treeItems.length,
@@ -1189,7 +1210,15 @@ export const AppSidebar = ({ onOpenSettings }: { onOpenSettings: () => void }) =
     focusedIndex: focusedTreeRow,
   });
 
-  const visibleTreeItems = treeItems.slice(virtualStart, virtualEnd);
+  const visibleTreeItems = [
+    ...treeItems.slice(virtualStart, virtualEnd).map((row, index) => ({
+      row,
+      index: virtualStart + index,
+    })),
+    ...(separateFocusedIndex >= 0 && treeItems[separateFocusedIndex]
+      ? [{ row: treeItems[separateFocusedIndex], index: separateFocusedIndex }]
+      : []),
+  ].toSorted((a, b) => a.index - b.index);
   const detailedFiles = useMemo(
     () =>
       isDetailed ? treeItems.flatMap((row) => (row.entry.kind === "file" ? [row.entry] : [])) : [],
@@ -1403,17 +1432,25 @@ export const AppSidebar = ({ onOpenSettings }: { onOpenSettings: () => void }) =
                         key={isDetailed ? (activeFolderId ?? "root") : undefined}
                         style={{
                           position: "absolute",
-                          top: virtualStart * rowHeight,
+                          top: 0,
                           left: 0,
                           right: 0,
                         }}
                       >
-                        {visibleTreeItems.map((row) => {
+                        {visibleTreeItems.map(({ row, index }) => {
                           const entry = row.entry;
                           if (!entry || !entry.name) return null;
 
                           return (
-                            <Fragment key={row.id}>
+                            <div
+                              key={row.id}
+                              style={{
+                                position: "absolute",
+                                top: index * rowHeight,
+                                left: 0,
+                                right: 0,
+                              }}
+                            >
                               {renamingId === entry.id ? (
                                 <div
                                   style={{
@@ -1475,7 +1512,7 @@ export const AppSidebar = ({ onOpenSettings }: { onOpenSettings: () => void }) =
                                   onContextMenu={(e) => handleContextMenu(e, entry.id)}
                                 />
                               )}
-                            </Fragment>
+                            </div>
                           );
                         })}
                       </div>
@@ -1731,12 +1768,15 @@ const DetailedRow = ({
       {isDirty || onMenuClick ? (
         <span className="relative grid shrink-0 items-center justify-items-end">
           {isDirty ? (
-            <span
-              aria-hidden
-              className="col-start-1 row-start-1 flex size-4 items-center justify-center group-hover/row:invisible"
-            >
-              <span className="bg-primary size-1.5 rounded-full" />
-            </span>
+            <>
+              <span
+                aria-hidden
+                className="col-start-1 row-start-1 flex size-4 items-center justify-center group-hover/row:invisible"
+              >
+                <span className="bg-primary size-1.5 rounded-full" />
+              </span>
+              <span className="sr-only">(unsaved changes)</span>
+            </>
           ) : null}
           {onMenuClick ? (
             <button

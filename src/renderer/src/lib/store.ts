@@ -280,6 +280,14 @@ export const isUnsaved = (fileId: string, state: UnsavedSource) =>
 
 export const useStore = create<State>((set, get) => {
   let settingsRequest = 0;
+  let settledSettings = DEFAULT_SETTINGS;
+  let settingsQueue: Promise<void> = Promise.resolve();
+  const pendingSettings = new Map<number, SettingsUpdate>();
+  const settingsWithPendingUpdates = () => {
+    const settings = { ...settledSettings };
+    for (const update of pendingSettings.values()) Object.assign(settings, update);
+    return settings;
+  };
   const {
     gateConflictedSave,
     recoverMissingOpenFile,
@@ -1021,8 +1029,9 @@ export const useStore = create<State>((set, get) => {
     initSettings: async () => {
       try {
         const settings = await window.api.settings.get();
+        settledSettings = settings;
         writeStoredTheme(window.localStorage, settings.theme);
-        set({ settings });
+        set({ settings: settingsWithPendingUpdates() });
       } catch (error) {
         console.error("failed to load settings:", error);
         toast.add({
@@ -1035,19 +1044,25 @@ export const useStore = create<State>((set, get) => {
 
     updateSettings: async (updated) => {
       const request = ++settingsRequest;
-      const previous = get().settings;
-      set({ settings: { ...previous, ...updated } });
-      try {
-        const settings = await window.api.settings.update(updated);
-        if (request === settingsRequest) {
+      pendingSettings.set(request, updated);
+      set({ settings: settingsWithPendingUpdates() });
+
+      const operation = settingsQueue.then(async () => {
+        try {
+          const settings = await window.api.settings.update(updated);
+          settledSettings = settings;
           writeStoredTheme(window.localStorage, settings.theme);
-          set({ settings });
+          return true;
+        } finally {
+          pendingSettings.delete(request);
+          set({ settings: settingsWithPendingUpdates() });
         }
-        return true;
-      } catch (error) {
-        if (request === settingsRequest) set({ settings: previous });
-        throw error;
-      }
+      });
+      settingsQueue = operation.then(
+        () => undefined,
+        () => undefined,
+      );
+      return operation;
     },
 
     pickAndSwitchFolder: async () => {

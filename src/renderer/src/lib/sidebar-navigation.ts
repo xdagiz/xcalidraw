@@ -54,8 +54,9 @@ export const visibleRowWindow = ({
   const overscan = 10;
   const firstVisible = Math.max(0, Math.floor(scrollTop / rowHeight) - overscan);
   const count = Math.ceil(viewportHeight / rowHeight) + overscan * 2;
-  const start = focusedIndex < 0 ? firstVisible : Math.min(firstVisible, focusedIndex);
-  const end =
-    focusedIndex < 0 ? firstVisible + count : Math.max(firstVisible + count, focusedIndex + 1);
-  return { start, end: Math.min(end, rowCount) };
+  const start = firstVisible;
+  const end = Math.min(firstVisible + count, rowCount);
+  const separateFocusedIndex =
+    focusedIndex >= 0 && (focusedIndex < start || focusedIndex >= end) ? focusedIndex : -1;
+  return { start, end, separateFocusedIndex };
 };
