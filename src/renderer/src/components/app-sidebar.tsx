@@ -272,6 +272,8 @@ export const AppSidebar = ({ onOpenSettings }: { onOpenSettings: () => void }) =
             handledOpenFileId.current = openFileId;
             navigateToFolder(parentFolderOf(openFileId, entriesById));
           });
+        } else {
+          handledOpenFileId.current = openFileId;
         }
       }
     }

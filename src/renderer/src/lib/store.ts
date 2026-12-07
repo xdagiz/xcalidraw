@@ -46,6 +46,10 @@ const isOpenableFile = (
   entries.some((entry) => entry.id === fileId && entry.kind === "file");
 
 const DRAWING_WAIT_MS = 5_000;
+const initialSettings =
+  typeof window !== "undefined"
+    ? { ...DEFAULT_SETTINGS, theme: readStoredTheme(window.localStorage) }
+    : DEFAULT_SETTINGS;
 
 const looksWindowsPath = (value: string) => /^[a-zA-Z]:/.test(value) || value.includes("\\");
 
@@ -280,7 +284,7 @@ export const isUnsaved = (fileId: string, state: UnsavedSource) =>
 
 export const useStore = create<State>((set, get) => {
   let settingsRequest = 0;
-  let settledSettings = DEFAULT_SETTINGS;
+  let settledSettings = initialSettings;
   let settingsQueue: Promise<void> = Promise.resolve();
   const pendingSettings = new Map<number, SettingsUpdate>();
   const settingsWithPendingUpdates = () => {
@@ -465,10 +469,7 @@ export const useStore = create<State>((set, get) => {
     paletteOpen: false,
     editorPaletteOpen: false,
     searchOpen: false,
-    settings:
-      typeof window !== "undefined"
-        ? { ...DEFAULT_SETTINGS, theme: readStoredTheme(window.localStorage) }
-        : DEFAULT_SETTINGS,
+    settings: initialSettings,
 
     loadSnapshot: (snapshot) => {
       resetConflicts();

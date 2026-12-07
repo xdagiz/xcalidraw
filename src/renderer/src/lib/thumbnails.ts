@@ -28,7 +28,7 @@ export type ThumbnailStore = {
   subscribe: (listener: () => void) => () => void;
   hydrate: (entries: FileEntry[]) => Promise<void>;
   syncWithEntries: (entries: FileEntry[], opts?: { prune?: boolean }) => void;
-  setVisible: (fileId: string, visible: boolean) => void;
+  setVisible: (fileId: string, consumerId: symbol, visible: boolean) => void;
   force: (entry: FileEntry) => void;
   cancelPending: () => void;
 };
@@ -64,6 +64,7 @@ export const createThumbnailStore = (deps: ThumbnailStoreDeps): ThumbnailStore =
   const queue = new Map<string, FileEntry>();
   const inFlight = new Set<string>();
   const visible = new Set<string>();
+  const visibleConsumers = new Map<string, Set<symbol>>();
   const known = new Map<string, FileEntry>();
   const overflow = new Map<string, FileEntry>();
 
@@ -294,28 +295,38 @@ export const createThumbnailStore = (deps: ThumbnailStoreDeps): ThumbnailStore =
       if (queue.size > 0) slotPump.kick();
     },
 
-    setVisible: (fileId, isVisible) => {
+    setVisible: (fileId, consumerId, isVisible) => {
+      let consumers = visibleConsumers.get(fileId);
       if (isVisible) {
-        if (visible.has(fileId)) visible.delete(fileId);
-        else if (visible.size >= 1000) {
-          for (const candidate of visible) {
-            if (!queue.has(candidate) && !inFlight.has(candidate)) {
-              visible.delete(candidate);
-              break;
+        if (!consumers) {
+          if (visible.size >= 1000) {
+            for (const candidate of visible) {
+              if (!queue.has(candidate) && !inFlight.has(candidate)) {
+                visible.delete(candidate);
+                visibleConsumers.delete(candidate);
+                break;
+              }
             }
+            if (visible.size >= 1000) return;
           }
-          if (visible.size >= 1000) return;
+          consumers = new Set();
+          visibleConsumers.set(fileId, consumers);
+          visible.add(fileId);
+        } else {
+          visible.delete(fileId);
+          visible.add(fileId);
         }
-        visible.add(fileId);
+        consumers.add(consumerId);
       } else {
+        if (!consumers?.delete(consumerId) || consumers.size > 0) return;
+        visibleConsumers.delete(fileId);
         visible.delete(fileId);
         queue.delete(fileId);
         overflow.delete(fileId);
         refillFromOverflow();
         if (queue.size > 0) slotPump.kick();
+        return;
       }
-
-      if (!isVisible) return;
 
       const entry = known.get(fileId);
       if (!entry) return;
