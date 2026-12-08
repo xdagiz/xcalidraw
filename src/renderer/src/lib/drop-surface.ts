@@ -17,6 +17,7 @@ export type SidebarDropHitInput = {
   listTop: number;
   rows: readonly DropRow[];
   rowHeight: number;
+  rootParentId?: string | null;
   clientX: number;
   clientY: number;
 };
@@ -25,11 +26,11 @@ const containsPoint = (rect: DropSurfaceRect, x: number, y: number) =>
   x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
 
 export const resolveSidebarDropHit = (input: SidebarDropHitInput): SidebarDropHit | null => {
-  const { panel, viewport, listTop, rows, rowHeight, clientX, clientY } = input;
+  const { panel, viewport, listTop, rows, rowHeight, rootParentId, clientX, clientY } = input;
   if (panel.right <= panel.left || panel.bottom <= panel.top) return null;
   if (!containsPoint(panel, clientX, clientY)) return null;
   if (!containsPoint(viewport, clientX, clientY)) return { parentId: null };
-  return { parentId: dropParentAtOffset(rows, clientY - listTop, rowHeight) };
+  return { parentId: dropParentAtOffset(rows, clientY - listTop, rowHeight, rootParentId) };
 };
 
 export type SidebarDropSurface = {

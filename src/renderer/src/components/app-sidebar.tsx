@@ -1,16 +1,18 @@
 import { ScrollArea as ScrollAreaPrimitive } from "@base-ui/react/scroll-area";
-import type { FileDeleteMode, FileEntry } from "@shared/ipc";
+import type { FileDeleteMode, FileEntry, SidebarViewMode } from "@shared/ipc";
 import { formatForDisplay, useHotkey } from "@tanstack/react-hotkeys";
-import { ChevronRightIcon, PlusIcon, SearchIcon, SettingsIcon } from "lucide-react";
 import {
-  Fragment,
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  FolderIcon,
+  LayoutGridIcon,
+  ListIcon,
+  MoreVerticalIcon,
+  PlusIcon,
+  SearchIcon,
+  SettingsIcon,
+} from "lucide-react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { EmptyDrawings } from "@/components/empty-drawings";
 import {
@@ -41,9 +43,23 @@ import {
 } from "@/components/ui/sidebar";
 import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "@/components/ui/toast";
-import { TreeContainer, TreeRow, useFileTree, type FileTreeItem } from "@/components/ui/tree";
+import {
+  TreeContainer,
+  TreeRow,
+  useFileTree,
+  type FileTreeInstance,
+  type FileTreeItem,
+  type FileTreeRow,
+} from "@/components/ui/tree";
 import { UpdateIndicator } from "@/components/update-indicator";
 import { useExpandedFolders } from "@/hooks/use-expanded-folders";
+import { useTheme } from "@/hooks/use-theme";
+import {
+  resolveThumbnailPreview,
+  useThumbnailHydration,
+  useThumbnailRefresh,
+  useThumbnailVisibility,
+} from "@/hooks/use-thumbnails";
 import { toAppError, type AppError } from "@/lib/app-error";
 import {
   registerSidebarDropSurface,
@@ -51,8 +67,15 @@ import {
   type SidebarDropHit,
 } from "@/lib/drop-surface";
 import { remapId } from "@/lib/entry-tree";
-import { formatRelativeTimeShort } from "@/lib/relative-time";
+import { formatRelativeTime, formatRelativeTimeShort } from "@/lib/relative-time";
+import {
+  DETAILED_ROW_HEIGHT,
+  parentFolderOf,
+  resolveActiveFolderId,
+  visibleRowWindow,
+} from "@/lib/sidebar-navigation";
 import { useStore } from "@/lib/store";
+import { THUMBNAIL_CANVAS_BG } from "@/lib/thumbnails";
 import {
   TYPEAHEAD_RESET_MS,
   ancestorIdsOf,
@@ -64,13 +87,12 @@ import {
   pasteParentId,
   remapExpandedIds,
 } from "@/lib/tree";
-import { stripExcalidraw } from "@/lib/utils";
+import { formatFileSize, formatItemCount, stripExcalidraw } from "@/lib/utils";
 
 const isTypeaheadChar = (event: React.KeyboardEvent<HTMLDivElement>) =>
   event.key !== " " && event.key.length === 1 && !event.metaKey && !event.ctrlKey && !event.altKey;
 
 const TREE_ROW_HEIGHT = 28;
-const TREE_OVERSCAN = 10;
 const DRAG_START_PX = 4;
 const FOLDER_HOVER_EXPAND_MS = 550;
 
@@ -82,6 +104,19 @@ const stopDragClick = (clickEvent: MouseEvent) => {
 
 const clearDragClickBlocker = () => {
   window.removeEventListener("click", stopDragClick, true);
+};
+
+const formatDateAttr = (value: number) => {
+  if (!Number.isFinite(value)) return "";
+
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+
+  try {
+    return date.toISOString();
+  } catch {
+    return "";
+  }
 };
 
 type DragPreview = {
@@ -101,7 +136,6 @@ type TreeClipboard = { op: "copy" | "cut"; id: string; rootPath: string | null }
 
 export const AppSidebar = ({ onOpenSettings }: { onOpenSettings: () => void }) => {
   const { toggleSidebar } = useSidebar();
-
   const entries = useStore((s) => s.entries);
   const openFileId = useStore((s) => s.openFileId);
   const dirtyById = useStore((s) => s.dirtyById);
@@ -120,8 +154,18 @@ export const AppSidebar = ({ onOpenSettings }: { onOpenSettings: () => void }) =
   const isLoadingDrawings = useStore((s) => s.isLoadingDrawings);
   const drawingsPath = useStore((s) => s.drawings?.path ?? null);
   const showRecents = useStore((s) => s.settings.showRecents);
+  const sidebarView = useStore((s) => s.settings.sidebarView);
+  const updateSettings = useStore((s) => s.updateSettings);
   const dialogsOpen = settingsDialogOpen || paletteOpen || editorPaletteOpen || searchOpen;
+  const isDetailed = sidebarView === "detailed";
+  const [viewMenuOpen, setViewMenuOpen] = useState(false);
+  const viewMenuOpenRef = useRef(false);
+  const rowHeight = isDetailed ? DETAILED_ROW_HEIGHT : TREE_ROW_HEIGHT;
 
+  const [activeFolderId, setActiveFolderId] = useState<string | null>(null);
+  const [folderNavigationFocus, setFolderNavigationFocus] = useState<
+    { kind: "first" } | { kind: "item"; id: string } | null
+  >(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameError, setRenameError] = useState<AppError | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<{
@@ -133,6 +177,8 @@ export const AppSidebar = ({ onOpenSettings }: { onOpenSettings: () => void }) =
   const typeahead = useRef({ buffer: "", at: 0 });
 
   const contentRef = useRef<HTMLDivElement | null>(null);
+  const revealedFileId = useRef<string | null>(null);
+  const handledOpenFileId = useRef<string | null | undefined>(undefined);
   const [bottomFade, setBottomFade] = useState(false);
   const [scrollMetrics, setScrollMetrics] = useState({ top: 0, height: 0 });
 
@@ -147,17 +193,58 @@ export const AppSidebar = ({ onOpenSettings }: { onOpenSettings: () => void }) =
     );
   }, []);
   const entriesById = useMemo(() => buildEntriesById(entries), [entries]);
+  const previousEntriesById = useRef(entriesById);
+
+  useEffect(() => {
+    const next = resolveActiveFolderId({
+      activeFolderId,
+      entriesById,
+      previousById: previousEntriesById.current,
+    });
+    previousEntriesById.current = entriesById;
+    if (next !== activeFolderId) setActiveFolderId(next);
+  }, [activeFolderId, entriesById]);
+
+  const [activeFolderRoot, setActiveFolderRoot] = useState(drawingsPath);
+  if (activeFolderRoot !== drawingsPath) {
+    setActiveFolderRoot(drawingsPath);
+    setActiveFolderId(null);
+  }
+
   const childIndex = useMemo(() => buildSortedChildIndex(entries), [entries]);
   const { expandedIds, expandIds, setExpandedItems } = useExpandedFolders();
   const expandedItems = useMemo(() => Array.from(expandedIds), [expandedIds]);
   const selectedItems = useMemo(() => (openFileId ? [openFileId] : []), [openFileId]);
+  const treeRef = useRef<FileTreeInstance | null>(null);
+
+  const navigateToFolder = useCallback(
+    (id: string | null) => {
+      setActiveFolderId(id);
+      const viewport = contentRef.current;
+      if (viewport) viewport.scrollTop = 0;
+      updateScrollMetrics();
+    },
+    [updateScrollMetrics],
+  );
 
   const handlePrimaryAction = useCallback(
     (item: FileTreeItem) => {
       const entry = item.getItemData();
-      if (entry && entry.kind === "file") void setOpenFileId(entry.id);
+      if (!entry) return;
+      if (entry.kind === "directory" && isDetailed) {
+        setFolderNavigationFocus({ kind: "first" });
+        navigateToFolder(entry.id);
+      } else if (entry.kind === "file") {
+        void setOpenFileId(entry.id).then((opened) => {
+          if (!opened || useStore.getState().openFileId !== entry.id) return;
+          requestAnimationFrame(() => {
+            item.setFocused();
+            treeRef.current?.updateDomFocus();
+          });
+        });
+      }
     },
-    [setOpenFileId],
+    [isDetailed, navigateToFolder, setFolderNavigationFocus, setOpenFileId],
   );
 
   const ignoreSelectionChange = useCallback(() => {}, []);
@@ -169,25 +256,66 @@ export const AppSidebar = ({ onOpenSettings }: { onOpenSettings: () => void }) =
     selectedItems,
     onSelectedItemsChange: ignoreSelectionChange,
     onPrimaryAction: handlePrimaryAction,
+    rootFolderId: isDetailed ? activeFolderId : null,
+    flat: isDetailed,
   });
 
   useEffect(() => {
-    if (!openFileId || entries.length === 0) return;
-    expandIds(ancestorIdsOf(openFileId));
-  }, [openFileId, expandIds, entries.length]);
+    let frame: number | undefined;
+    if (handledOpenFileId.current !== openFileId) {
+      if (!openFileId) {
+        handledOpenFileId.current = null;
+      } else if (entries.length > 0) {
+        expandIds(ancestorIdsOf(openFileId));
+        if (isDetailed) {
+          const parentFolderId = parentFolderOf(openFileId, entriesById);
+          if (parentFolderId !== activeFolderId) {
+            frame = requestAnimationFrame(() => {
+              handledOpenFileId.current = openFileId;
+              navigateToFolder(parentFolderId);
+            });
+          } else {
+            handledOpenFileId.current = openFileId;
+          }
+        } else {
+          handledOpenFileId.current = openFileId;
+        }
+      }
+    }
+    return () => {
+      if (frame !== undefined) cancelAnimationFrame(frame);
+    };
+  }, [
+    openFileId,
+    expandIds,
+    entries.length,
+    entriesById,
+    isDetailed,
+    activeFolderId,
+    navigateToFolder,
+  ]);
 
   useEffect(() => {
+    if (!openFileId) revealedFileId.current = null;
+
     let innerFrame = 0;
     let outerFrame = 0;
 
-    if (openFileId && entries.length > 0) {
+    const shouldReveal =
+      openFileId !== null &&
+      entries.length > 0 &&
+      treeItems.length > 0 &&
+      revealedFileId.current !== openFileId;
+
+    if (shouldReveal) {
       outerFrame = requestAnimationFrame(() => {
         innerFrame = requestAnimationFrame(() => {
           const index = treeItems.findIndex((row) => row.id === openFileId);
           const viewport = contentRef.current;
           if (index < 0 || !viewport) return;
-          const top = index * TREE_ROW_HEIGHT;
-          const bottom = top + TREE_ROW_HEIGHT;
+          revealedFileId.current = openFileId;
+          const top = index * rowHeight;
+          const bottom = top + rowHeight;
           if (top < viewport.scrollTop) viewport.scrollTop = top;
           else if (bottom > viewport.scrollTop + viewport.clientHeight) {
             viewport.scrollTop = bottom - viewport.clientHeight;
@@ -201,7 +329,7 @@ export const AppSidebar = ({ onOpenSettings }: { onOpenSettings: () => void }) =
       cancelAnimationFrame(outerFrame);
       cancelAnimationFrame(innerFrame);
     };
-  }, [openFileId, treeItems, entries.length, updateScrollMetrics]);
+  }, [openFileId, treeItems, entries.length, rowHeight, updateScrollMetrics]);
 
   const performDelete = useCallback(
     async (target: { id: string; name: string; mode: FileDeleteMode }) => {
@@ -242,6 +370,7 @@ export const AppSidebar = ({ onOpenSettings }: { onOpenSettings: () => void }) =
   const expandTimer = useRef<number | null>(null);
   const expandHoverId = useRef<string | null>(null);
   const focusRequest = useRef<string | null>(null);
+  const backButtonRef = useRef<HTMLButtonElement | null>(null);
 
   if (clipboard !== null && clipboard.rootPath !== drawingsPath) setClipboard(null);
 
@@ -259,81 +388,90 @@ export const AppSidebar = ({ onOpenSettings }: { onOpenSettings: () => void }) =
     const viewport = contentRef.current;
     if (index < 0 || !viewport) return;
 
-    const top = index * TREE_ROW_HEIGHT;
-    const bottom = top + TREE_ROW_HEIGHT;
-    if (top < viewport.scrollTop) viewport.scrollTop = top;
-    else if (bottom > viewport.scrollTop + viewport.clientHeight) {
+    const top = index * rowHeight;
+    const bottom = top + rowHeight;
+    if (top < viewport.scrollTop) {
+      viewport.scrollTop = top;
+    } else if (bottom > viewport.scrollTop + viewport.clientHeight) {
       viewport.scrollTop = bottom - viewport.clientHeight;
     }
     updateScrollMetrics();
-  }, [tree, updateScrollMetrics]);
+  }, [tree, rowHeight, updateScrollMetrics]);
 
-  const hitAtClientPoint = useCallback((clientX: number, clientY: number) => {
-    const list = listRef.current;
-    const viewport = contentRef.current;
-    const rows = treeItemsRef.current;
-    if (!list || !viewport) return { inside: false, parentId: null, row: null };
+  const hitAtClientPoint = useCallback(
+    (clientX: number, clientY: number) => {
+      const list = listRef.current;
+      const viewport = contentRef.current;
+      const rows = treeItemsRef.current;
+      if (!list || !viewport) return { inside: false, parentId: null, row: null };
 
-    const viewportRect = viewport.getBoundingClientRect();
-    if (
-      clientX < viewportRect.left ||
-      clientX > viewportRect.right ||
-      clientY < viewportRect.top ||
-      clientY > viewportRect.bottom
-    ) {
-      return { inside: false, parentId: null, row: null };
-    }
+      const viewportRect = viewport.getBoundingClientRect();
+      if (
+        clientX < viewportRect.left ||
+        clientX > viewportRect.right ||
+        clientY < viewportRect.top ||
+        clientY > viewportRect.bottom
+      ) {
+        return { inside: false, parentId: null, row: null };
+      }
 
-    const offset = clientY - list.getBoundingClientRect().top;
-    const parentId = dropParentAtOffset(
-      rows.map((row) => ({
-        id: row.id,
-        kind: row.entry.kind,
-        parentId: row.entry.parentId,
-      })),
-      offset,
-      TREE_ROW_HEIGHT,
-    );
+      const offset = clientY - list.getBoundingClientRect().top;
+      const parentId = dropParentAtOffset(
+        rows.map((row) => ({
+          id: row.id,
+          kind: row.entry.kind,
+          parentId: row.entry.parentId,
+        })),
+        offset,
+        rowHeight,
+        isDetailed ? activeFolderId : null,
+      );
 
-    if (offset < 0 || offset >= rows.length * TREE_ROW_HEIGHT) {
-      return { inside: true, parentId, row: null };
-    }
+      if (offset < 0 || offset >= rows.length * rowHeight) {
+        return { inside: true, parentId, row: null };
+      }
 
-    const row = rows[Math.floor(offset / TREE_ROW_HEIGHT)];
-    if (!row) return { inside: true, parentId, row: null };
+      const row = rows[Math.floor(offset / rowHeight)];
+      if (!row) return { inside: true, parentId, row: null };
 
-    return {
-      inside: true,
-      parentId,
-      row: {
-        id: row.id,
-        isFolder: row.isFolder,
-        isExpanded: row.isExpanded,
-      },
-    };
-  }, []);
+      return {
+        inside: true,
+        parentId,
+        row: {
+          id: row.id,
+          isFolder: row.isFolder,
+          isExpanded: row.isExpanded,
+        },
+      };
+    },
+    [activeFolderId, isDetailed, rowHeight],
+  );
 
-  const externalDropHit = useCallback((clientX: number, clientY: number): SidebarDropHit | null => {
-    const viewport = contentRef.current;
-    if (!viewport) return null;
-    const panel = viewport.closest('[data-slot="sidebar-container"], [data-slot="sidebar"]');
-    if (!panel) return null;
-    const viewportRect = viewport.getBoundingClientRect();
+  const externalDropHit = useCallback(
+    (clientX: number, clientY: number): SidebarDropHit | null => {
+      const viewport = contentRef.current;
+      if (!viewport) return null;
+      const panel = viewport.closest('[data-slot="sidebar-container"], [data-slot="sidebar"]');
+      if (!panel) return null;
+      const viewportRect = viewport.getBoundingClientRect();
 
-    return resolveSidebarDropHit({
-      panel: panel.getBoundingClientRect(),
-      viewport: viewportRect,
-      listTop: listRef.current?.getBoundingClientRect().top ?? viewportRect.top,
-      rows: treeItemsRef.current.map((row) => ({
-        id: row.id,
-        kind: row.entry.kind,
-        parentId: row.entry.parentId,
-      })),
-      rowHeight: TREE_ROW_HEIGHT,
-      clientX,
-      clientY,
-    });
-  }, []);
+      return resolveSidebarDropHit({
+        panel: panel.getBoundingClientRect(),
+        viewport: viewportRect,
+        listTop: listRef.current?.getBoundingClientRect().top ?? viewportRect.top,
+        rows: treeItemsRef.current.map((row) => ({
+          id: row.id,
+          kind: row.entry.kind,
+          parentId: row.entry.parentId,
+        })),
+        rowHeight,
+        rootParentId: isDetailed ? activeFolderId : null,
+        clientX,
+        clientY,
+      });
+    },
+    [activeFolderId, isDetailed, rowHeight],
+  );
 
   useEffect(() => {
     registerSidebarDropSurface({
@@ -374,6 +512,7 @@ export const AppSidebar = ({ onOpenSettings }: { onOpenSettings: () => void }) =
           setClipboard((current) =>
             current ? { ...current, id: remapId(current.id, sourceId, moved.id) } : current,
           );
+          setActiveFolderId((current) => (current ? remapId(current, sourceId, moved.id) : null));
         }
         expandIds(ancestorIdsOf(moved.id));
         focusRequest.current = moved.id;
@@ -391,9 +530,10 @@ export const AppSidebar = ({ onOpenSettings }: { onOpenSettings: () => void }) =
   const performMoveRef = useRef(performMove);
 
   useLayoutEffect(() => {
+    treeRef.current = tree;
     treeItemsRef.current = treeItems;
     performMoveRef.current = performMove;
-  }, [performMove, treeItems]);
+  }, [performMove, tree, treeItems]);
 
   const focusedEntry = useCallback(() => {
     const focused = tree.getItems().find((item) => item.isFocused());
@@ -470,6 +610,7 @@ export const AppSidebar = ({ onOpenSettings }: { onOpenSettings: () => void }) =
   const handleRowPointerDown = useCallback(
     (sourceId: string, event: React.PointerEvent<HTMLDivElement>) => {
       if (event.button !== 0 || renamingId !== null) return;
+
       const pointerId = event.pointerId;
       const startX = event.clientX;
       const startY = event.clientY;
@@ -611,7 +752,7 @@ export const AppSidebar = ({ onOpenSettings }: { onOpenSettings: () => void }) =
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerup", finish);
         window.removeEventListener("pointercancel", finish);
-        window.removeEventListener("keydown", onKey);
+        window.removeEventListener("keydown", onKey, true);
         if (active) document.body.style.cursor = previousCursor;
         clearExpandTimer();
         if (dragCleanup.current === cleanup) dragCleanup.current = null;
@@ -619,17 +760,22 @@ export const AppSidebar = ({ onOpenSettings }: { onOpenSettings: () => void }) =
 
       const finish = (ev: PointerEvent) => {
         if (ev.pointerId !== pointerId) return;
+
         const wasActive = active;
         const wasCancelled = cancelled || ev.type === "pointercancel";
         const hit = hitAtClientPoint(ev.clientX, ev.clientY);
+
         cleanup();
         active = false;
         setDragPreview(null);
         stopDragScroll();
-        if (wasCancelled) clearDragClickBlocker();
-        else if (wasActive) {
+
+        if (wasCancelled) {
+          clearDragClickBlocker();
+        } else if (wasActive) {
           window.setTimeout(clearDragClickBlocker, 0);
         }
+
         if (!wasActive || wasCancelled || !hit.inside) return;
         void performMoveRef.current(sourceId, hit.parentId);
       };
@@ -648,7 +794,7 @@ export const AppSidebar = ({ onOpenSettings }: { onOpenSettings: () => void }) =
       window.addEventListener("pointermove", onMove);
       window.addEventListener("pointerup", finish);
       window.addEventListener("pointercancel", finish);
-      window.addEventListener("keydown", onKey);
+      window.addEventListener("keydown", onKey, true);
     },
     [expandIds, hitAtClientPoint, renamingId, stopDragScroll, updateScrollMetrics],
   );
@@ -662,6 +808,38 @@ export const AppSidebar = ({ onOpenSettings }: { onOpenSettings: () => void }) =
     requestAnimationFrame(scrollFocusedRowIntoView);
   }, [entriesById, scrollFocusedRowIntoView, tree]);
 
+  useEffect(() => {
+    if (!folderNavigationFocus) return;
+
+    const clearRequest = () => {
+      requestAnimationFrame(() => {
+        setFolderNavigationFocus((current) => (current === folderNavigationFocus ? null : current));
+      });
+    };
+
+    if (folderNavigationFocus.kind === "item") {
+      if (!treeItems.some((row) => row.id === folderNavigationFocus.id)) return;
+      clearRequest();
+      tree.getItemInstance(folderNavigationFocus.id).setFocused();
+      tree.updateDomFocus();
+      requestAnimationFrame(scrollFocusedRowIntoView);
+      return;
+    }
+
+    const firstRow = treeItems[0];
+    if (firstRow) {
+      clearRequest();
+      tree.getItemInstance(firstRow.id).setFocused();
+      tree.updateDomFocus();
+      return;
+    }
+
+    if (backButtonRef.current) {
+      clearRequest();
+      backButtonRef.current.focus();
+    }
+  }, [folderNavigationFocus, scrollFocusedRowIntoView, setFolderNavigationFocus, tree, treeItems]);
+
   useEffect(
     () => () => {
       dragCleanup.current?.();
@@ -669,6 +847,29 @@ export const AppSidebar = ({ onOpenSettings }: { onOpenSettings: () => void }) =
       if (expandTimer.current !== null) window.clearTimeout(expandTimer.current);
     },
     [],
+  );
+
+  const handlePasteKeyDown = useCallback(
+    (event: React.KeyboardEvent<HTMLDivElement>) => {
+      if (
+        event.defaultPrevented ||
+        event.target instanceof HTMLInputElement ||
+        dialogsOpen ||
+        renamingId !== null
+      ) {
+        return;
+      }
+
+      const mod = (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey;
+      if (!mod || event.key.toLowerCase() !== "v") return;
+
+      event.preventDefault();
+      const target =
+        focusedEntry() ??
+        (isDetailed && activeFolderId ? (entriesById.get(activeFolderId) ?? null) : null);
+      void pasteAt(target);
+    },
+    [activeFolderId, dialogsOpen, entriesById, focusedEntry, isDetailed, pasteAt, renamingId],
   );
 
   const handleContainerKeyDown = useCallback(
@@ -679,12 +880,6 @@ export const AppSidebar = ({ onOpenSettings }: { onOpenSettings: () => void }) =
       const mod = (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey;
       if (mod && !dialogsOpen && renamingId === null) {
         const key = event.key.toLowerCase();
-        if (key === "v") {
-          event.preventDefault();
-          void pasteAt(focusedEntry());
-          return;
-        }
-
         if (key === "c" || key === "x") {
           const current = focusedEntry();
           if (!current) return;
@@ -748,7 +943,6 @@ export const AppSidebar = ({ onOpenSettings }: { onOpenSettings: () => void }) =
       dialogsOpen,
       focusedEntry,
       openDelete,
-      pasteAt,
       rememberClipboard,
       renamingId,
       scrollFocusedRowIntoView,
@@ -779,6 +973,7 @@ export const AppSidebar = ({ onOpenSettings }: { onOpenSettings: () => void }) =
             setClipboard((current) =>
               current ? { ...current, id: remapId(current.id, fileId, targetId) } : current,
             );
+            setActiveFolderId((current) => (current ? remapId(current, fileId, targetId) : null));
           }
 
           // Fresh drawings skip the toast; first rename is part of creation.
@@ -814,7 +1009,8 @@ export const AppSidebar = ({ onOpenSettings }: { onOpenSettings: () => void }) =
         if (!newId) return;
         if (kind === "file") setFreshDrawingId(newId);
 
-        expandIds(ancestorIdsOf(newId));
+        if (isDetailed && parentId !== activeFolderId) navigateToFolder(parentId);
+        else expandIds(ancestorIdsOf(newId));
         setRenameError(null);
         setRenamingId(newId);
       } catch (error) {
@@ -822,7 +1018,15 @@ export const AppSidebar = ({ onOpenSettings }: { onOpenSettings: () => void }) =
         toast.add({ title: appError.title, description: appError.message, type: "error" });
       }
     },
-    [createEntry, expandIds, handleRename, renamingId],
+    [
+      activeFolderId,
+      createEntry,
+      expandIds,
+      handleRename,
+      isDetailed,
+      navigateToFolder,
+      renamingId,
+    ],
   );
 
   const openRootMenu = useCallback(
@@ -838,18 +1042,27 @@ export const AppSidebar = ({ onOpenSettings }: { onOpenSettings: () => void }) =
         x,
         y,
       );
-      if (id === "new-drawing") void handleCreate(null, "file");
-      if (id === "new-folder") void handleCreate(null, "directory");
-      if (id === "paste") void pasteAt(null);
+      const parentId = isDetailed ? activeFolderId : null;
+      const target = parentId ? (entriesById.get(parentId) ?? null) : null;
+      if (id === "new-drawing") void handleCreate(parentId, "file");
+      if (id === "new-folder") void handleCreate(parentId, "directory");
+      if (id === "paste") void pasteAt(target);
     },
-    [clipboard, drawingsPath, handleCreate, pasteAt],
+    [clipboard, drawingsPath, entriesById, handleCreate, isDetailed, activeFolderId, pasteAt],
   );
 
   useHotkey("Mod+B", () => toggleSidebar(), { enabled: !dialogsOpen });
-  useHotkey("Mod+N", () => void handleCreate(null, "file"), { enabled: !dialogsOpen });
-  useHotkey("Mod+Shift+N", () => void handleCreate(null, "directory"), {
+  useHotkey("Mod+N", () => void handleCreate(isDetailed ? activeFolderId : null, "file"), {
     enabled: !dialogsOpen,
   });
+
+  useHotkey(
+    "Mod+Shift+N",
+    () => void handleCreate(isDetailed ? activeFolderId : null, "directory"),
+    {
+      enabled: !dialogsOpen,
+    },
+  );
 
   const menuAction = useCallback(
     async (action: string | null, entry: FileEntry) => {
@@ -927,6 +1140,76 @@ export const AppSidebar = ({ onOpenSettings }: { onOpenSettings: () => void }) =
     [openMenuFor],
   );
 
+  const activeFolderName = activeFolderId
+    ? stripExcalidraw(entriesById.get(activeFolderId)?.name ?? "")
+    : "";
+  const goUp = useCallback(() => {
+    if (activeFolderId) setFolderNavigationFocus({ kind: "item", id: activeFolderId });
+    navigateToFolder(parentFolderOf(activeFolderId, entriesById));
+  }, [activeFolderId, entriesById, navigateToFolder, setFolderNavigationFocus]);
+  const handleSidebarKeyDown = useCallback(
+    (event: React.KeyboardEvent<HTMLDivElement>) => {
+      if (
+        event.defaultPrevented ||
+        event.key !== "Escape" ||
+        !isDetailed ||
+        !activeFolderId ||
+        dialogsOpen ||
+        renamingId !== null ||
+        event.target instanceof HTMLInputElement
+      ) {
+        return;
+      }
+
+      event.preventDefault();
+      goUp();
+    },
+    [activeFolderId, dialogsOpen, goUp, isDetailed, renamingId],
+  );
+
+  const setViewMode = useCallback(
+    (mode: SidebarViewMode) => {
+      if (mode === useStore.getState().settings.sidebarView) return;
+      const openId = useStore.getState().openFileId;
+      revealedFileId.current = null;
+      if (mode === "detailed") {
+        navigateToFolder(openId ? parentFolderOf(openId, entriesById) : null);
+      } else {
+        if (openId) expandIds(ancestorIdsOf(openId));
+        else if (activeFolderId) expandIds(ancestorIdsOf(activeFolderId));
+        navigateToFolder(null);
+      }
+
+      void updateSettings({ sidebarView: mode }).catch((error: unknown) => {
+        toast.add({ title: toAppError(error, "settings").detail, type: "error" });
+      });
+    },
+    [entriesById, activeFolderId, expandIds, navigateToFolder, updateSettings],
+  );
+
+  const openViewMenu = async (trigger: HTMLElement) => {
+    if (viewMenuOpenRef.current) return;
+    viewMenuOpenRef.current = true;
+    setViewMenuOpen(true);
+
+    try {
+      const rect = trigger.getBoundingClientRect();
+      const mode = useStore.getState().settings.sidebarView;
+      const choice = await window.api.contextMenu.show(
+        [
+          { id: "list", label: "List", checked: mode === "list" },
+          { id: "detailed", label: "Detailed", checked: mode === "detailed" },
+        ],
+        rect.left,
+        rect.bottom,
+      );
+      if (choice === "list" || choice === "detailed") setViewMode(choice);
+    } finally {
+      viewMenuOpenRef.current = false;
+      setViewMenuOpen(false);
+    }
+  };
+
   const handleContentScroll = useCallback(() => {
     updateScrollMetrics();
   }, [updateScrollMetrics]);
@@ -945,19 +1228,37 @@ export const AppSidebar = ({ onOpenSettings }: { onOpenSettings: () => void }) =
     };
   }, [updateScrollMetrics]);
 
-  const firstVisibleRow = Math.max(
-    0,
-    Math.floor(scrollMetrics.top / TREE_ROW_HEIGHT) - TREE_OVERSCAN,
-  );
-  const visibleRowCount = Math.ceil(scrollMetrics.height / TREE_ROW_HEIGHT) + TREE_OVERSCAN * 2;
   const focusedTreeRow = treeItems.findIndex((row) => row.isFocused);
-  const virtualStart =
-    focusedTreeRow < 0 ? firstVisibleRow : Math.min(firstVisibleRow, focusedTreeRow);
-  const virtualEnd =
-    focusedTreeRow < 0
-      ? firstVisibleRow + visibleRowCount
-      : Math.max(firstVisibleRow + visibleRowCount, focusedTreeRow + 1);
-  const visibleTreeItems = treeItems.slice(virtualStart, virtualEnd);
+  const {
+    start: virtualStart,
+    end: virtualEnd,
+    separateFocusedIndex,
+  } = visibleRowWindow({
+    scrollTop: scrollMetrics.top,
+    viewportHeight: scrollMetrics.height,
+    rowCount: treeItems.length,
+    rowHeight,
+    focusedIndex: focusedTreeRow,
+  });
+
+  const visibleTreeItems = [
+    ...treeItems.slice(virtualStart, virtualEnd).map((row, index) => ({
+      row,
+      index: virtualStart + index,
+    })),
+    ...(separateFocusedIndex >= 0 && treeItems[separateFocusedIndex]
+      ? [{ row: treeItems[separateFocusedIndex], index: separateFocusedIndex }]
+      : []),
+  ].toSorted((a, b) => a.index - b.index);
+  const detailedFiles = useMemo(
+    () =>
+      isDetailed ? treeItems.flatMap((row) => (row.entry.kind === "file" ? [row.entry] : [])) : [],
+    [isDetailed, treeItems],
+  );
+
+  useThumbnailHydration(detailedFiles);
+
+  const observeThumbnail = useThumbnailVisibility();
   const hoveredParentId = dragPreview
     ? dragPreview.outside
       ? null
@@ -974,7 +1275,7 @@ export const AppSidebar = ({ onOpenSettings }: { onOpenSettings: () => void }) =
       const prefix = `${dropFolderId}/`;
       const next = treeItems.findIndex((row, index) => index > start && !row.id.startsWith(prefix));
       const end = next === -1 ? treeItems.length : next;
-      dropRegion = { top: start * TREE_ROW_HEIGHT, height: (end - start) * TREE_ROW_HEIGHT };
+      dropRegion = { top: start * rowHeight, height: (end - start) * rowHeight };
     }
   }
   const dropRoot = dropAllowed && hoveredParentId === null;
@@ -999,10 +1300,22 @@ export const AppSidebar = ({ onOpenSettings }: { onOpenSettings: () => void }) =
         </div>
       ) : null}
 
-      <Sidebar side="left" variant="floating">
-        <SidebarHeader className="pb-0">
-          <SidebarGroupLabel className="flex items-center justify-between">
-            {showRecents ? (
+      <Sidebar side="left" variant="floating" onKeyDown={handleSidebarKeyDown}>
+        <SidebarHeader className="gap-1 pb-3">
+          <SidebarGroupLabel className="flex items-center justify-between gap-1 text-sm font-medium tracking-tight">
+            {isDetailed && activeFolderId ? (
+              <button
+                type="button"
+                title={`Back from ${activeFolderName}`}
+                aria-label="Back to parent folder"
+                ref={backButtonRef}
+                className="text-sidebar-foreground focus-visible:ring-sidebar-ring flex min-w-0 items-center gap-1 rounded outline-none focus-visible:ring-2"
+                onClick={goUp}
+              >
+                <ChevronLeftIcon className="size-4 shrink-0" />
+                <span className="truncate">{activeFolderName}</span>
+              </button>
+            ) : showRecents ? (
               <button
                 type="button"
                 title="Show recent drawings"
@@ -1014,28 +1327,54 @@ export const AppSidebar = ({ onOpenSettings }: { onOpenSettings: () => void }) =
             ) : (
               <span className="text-sidebar-foreground">Drawings</span>
             )}
-            <div className="-mr-1 flex items-center gap-2">
-              <button
-                type="button"
-                aria-label="Search drawings"
-                title="Search drawings"
-                className="text-muted-foreground hover:text-foreground rounded p-0.5 transition-colors"
-                onClick={() => setSearchOpen(true)}
-              >
-                <SearchIcon className="size-3.5" />
-              </button>
-              <button
-                type="button"
-                aria-label="New drawing or folder"
-                title="New drawing or folder"
-                disabled={isLoadingDrawings}
-                className="text-muted-foreground hover:text-foreground rounded p-0.5 transition-colors disabled:opacity-40"
-                onClick={(e) => void openRootMenu(e.clientX, e.clientY)}
-              >
-                <PlusIcon className="size-3.5" />
-              </button>
-            </div>
+            <button
+              type="button"
+              aria-label="New drawing or folder"
+              title="New drawing or folder"
+              disabled={isLoadingDrawings}
+              className="text-sidebar-accent-foreground hover:text-foreground focus-visible:ring-sidebar-ring -mr-1 flex size-7 shrink-0 items-center justify-center transition-colors outline-none focus-visible:ring-2 disabled:opacity-40"
+              onClick={(e) => void openRootMenu(e.clientX, e.clientY)}
+            >
+              <PlusIcon className="size-4" />
+            </button>
           </SidebarGroupLabel>
+
+          <div className="flex items-center gap-1.5 px-2">
+            <button
+              type="button"
+              aria-label="Search drawings"
+              title="Search drawings"
+              className="border-input bg-muted/40 text-muted-foreground hover:bg-muted/60 hover:text-foreground focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-1.5 flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-md border px-2 text-xs transition-colors outline-none"
+              onClick={() => setSearchOpen(true)}
+            >
+              <SearchIcon className="size-3.5 shrink-0" />
+              <span className="truncate">Search</span>
+              <KbdGroup className="ml-auto shrink-0">
+                {formatForDisplay("Mod+P")
+                  .split(" ")
+                  .map((token) => (
+                    <Kbd key={token} className="h-4 min-w-4 px-1 text-[10px]">
+                      {token}
+                    </Kbd>
+                  ))}
+              </KbdGroup>
+            </button>
+            <button
+              type="button"
+              aria-label={`Sidebar view: ${isDetailed ? "Detailed" : "List"}`}
+              aria-haspopup="menu"
+              aria-expanded={viewMenuOpen}
+              title={`${isDetailed ? "Detailed" : "List"} view`}
+              className="border-input text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-1.5 aria-expanded:bg-sidebar-accent aria-expanded:text-sidebar-accent-foreground flex size-7 shrink-0 items-center justify-center rounded-md border transition-colors outline-none"
+              onClick={(e) => void openViewMenu(e.currentTarget)}
+            >
+              {isDetailed ? (
+                <LayoutGridIcon className="size-3.5" />
+              ) : (
+                <ListIcon className="size-3.5" />
+              )}
+            </button>
+          </div>
         </SidebarHeader>
 
         <ScrollAreaPrimitive.Root
@@ -1044,6 +1383,7 @@ export const AppSidebar = ({ onOpenSettings }: { onOpenSettings: () => void }) =
         >
           <ScrollAreaPrimitive.Viewport
             ref={contentRef}
+            onKeyDown={handlePasteKeyDown}
             onScroll={handleContentScroll}
             data-slot="sidebar-scroll-viewport"
             className={
@@ -1055,24 +1395,53 @@ export const AppSidebar = ({ onOpenSettings }: { onOpenSettings: () => void }) =
             <SidebarGroup className="pt-0">
               <SidebarGroupContent>
                 {isLoadingDrawings && entries.length === 0 ? (
-                  <div className="flex flex-col gap-4 px-2 py-4" aria-label="Loading drawings">
+                  <div className="flex flex-col gap-2 px-2 py-2" aria-label="Loading drawings">
                     {[0, 1, 2, 3].map((row) => (
-                      <Skeleton key={row} className="h-4" style={{ width: `${80 - row * 6}%` }} />
+                      <Skeleton
+                        key={row}
+                        className={isDetailed ? "w-full" : "h-4"}
+                        style={
+                          isDetailed
+                            ? { height: DETAILED_ROW_HEIGHT }
+                            : { width: `${80 - row * 6}%` }
+                        }
+                      />
                     ))}
                   </div>
-                ) : entries.length === 0 ? (
-                  <div className="flex justify-center py-2">
+                ) : entries.length === 0 || (isDetailed && treeItems.length === 0) ? (
+                  <div className="flex flex-col items-center justify-center py-2">
                     <EmptyDrawings
+                      title={isDetailed && activeFolderId ? "This folder is empty" : undefined}
+                      description={
+                        isDetailed && activeFolderId
+                          ? "Create a drawing here or go back to the parent folder."
+                          : undefined
+                      }
                       action={
-                        <Button onClick={() => void handleCreate(null, "file")}>
+                        <Button
+                          onClick={() =>
+                            void handleCreate(isDetailed ? activeFolderId : null, "file")
+                          }
+                        >
                           Create drawing
                         </Button>
                       }
                     />
+                    {isDetailed && activeFolderId ? (
+                      <button
+                        type="button"
+                        ref={backButtonRef}
+                        className="text-muted-foreground hover:text-foreground focus-visible:ring-sidebar-ring focus-visible:ring-1.5 mt-2 rounded text-xs outline-none"
+                        onClick={goUp}
+                      >
+                        Back to parent folder
+                      </button>
+                    ) : null}
                   </div>
                 ) : (
                   <TreeContainer
                     tree={tree}
+                    label={isDetailed && activeFolderName ? activeFolderName : "Drawings"}
                     dropRoot={dropRoot}
                     dragging={dragPreview !== null}
                     onKeyDown={handleContainerKeyDown}
@@ -1082,7 +1451,7 @@ export const AppSidebar = ({ onOpenSettings }: { onOpenSettings: () => void }) =
                   >
                     <div
                       ref={listRef}
-                      style={{ height: treeItems.length * TREE_ROW_HEIGHT, position: "relative" }}
+                      style={{ height: treeItems.length * rowHeight, position: "relative" }}
                     >
                       {dropRegion && (
                         <div
@@ -1092,25 +1461,35 @@ export const AppSidebar = ({ onOpenSettings }: { onOpenSettings: () => void }) =
                         />
                       )}
                       <div
+                        key={isDetailed ? (activeFolderId ?? "root") : undefined}
                         style={{
                           position: "absolute",
-                          top: virtualStart * TREE_ROW_HEIGHT,
+                          top: 0,
                           left: 0,
                           right: 0,
                         }}
                       >
-                        {visibleTreeItems.map((row) => {
+                        {visibleTreeItems.map(({ row, index }) => {
                           const entry = row.entry;
                           if (!entry || !entry.name) return null;
 
                           return (
-                            <Fragment key={row.id}>
+                            <div
+                              key={row.id}
+                              style={{
+                                position: "absolute",
+                                top: index * rowHeight,
+                                left: 0,
+                                right: 0,
+                              }}
+                            >
                               {renamingId === entry.id ? (
                                 <div
                                   style={{
-                                    paddingLeft: `${row.level * 16 + 16 + 6 - 11}px`,
+                                    height: rowHeight,
+                                    paddingLeft: `${row.level * 16 + 24 + 6 - 11}px`,
                                   }}
-                                  className="flex h-7 items-center pr-2"
+                                  className="flex items-center pr-2"
                                 >
                                   <RenameInput
                                     initial={stripExcalidraw(entry.name)}
@@ -1127,6 +1506,25 @@ export const AppSidebar = ({ onOpenSettings }: { onOpenSettings: () => void }) =
                                     }}
                                   />
                                 </div>
+                              ) : isDetailed ? (
+                                <DetailedRow
+                                  row={row}
+                                  childCount={
+                                    entry.kind === "directory"
+                                      ? (childIndex.get(entry.id)?.length ?? 0)
+                                      : undefined
+                                  }
+                                  isActive={entry.id === openFileId}
+                                  isDirty={dirtyById[entry.id] !== undefined}
+                                  isCut={clipboard?.op === "cut" && clipboard.id === entry.id}
+                                  isDragging={dragPreview?.sourceId === entry.id}
+                                  observe={observeThumbnail}
+                                  onPointerDown={(event) => handleRowPointerDown(entry.id, event)}
+                                  onMenuClick={(event) =>
+                                    handleMenuClick(entry.id, event.clientX, event.clientY)
+                                  }
+                                  onContextMenu={(e) => handleContextMenu(e, entry.id)}
+                                />
                               ) : (
                                 <TreeRow
                                   row={row}
@@ -1146,7 +1544,7 @@ export const AppSidebar = ({ onOpenSettings }: { onOpenSettings: () => void }) =
                                   onContextMenu={(e) => handleContextMenu(e, entry.id)}
                                 />
                               )}
-                            </Fragment>
+                            </div>
                           );
                         })}
                       </div>
@@ -1299,5 +1697,135 @@ const RenameInput = ({
       />
       <FieldError errors={error ? [{ message: error.message }] : undefined} className="text-xs" />
     </Field>
+  );
+};
+
+type ObserveThumbnail = (fileId: string) => (element: HTMLElement | null) => void;
+
+const DetailedRow = ({
+  row,
+  childCount,
+  isActive,
+  isDirty,
+  isCut,
+  isDragging,
+  observe,
+  onMenuClick,
+  onContextMenu,
+  onPointerDown,
+}: {
+  row: FileTreeRow;
+  childCount?: number;
+  isActive?: boolean;
+  isDirty?: boolean;
+  isCut?: boolean;
+  isDragging?: boolean;
+  observe: ObserveThumbnail;
+  onMenuClick?: (event: React.MouseEvent<HTMLButtonElement>) => void;
+  onContextMenu?: React.MouseEventHandler<HTMLElement>;
+  onPointerDown?: React.PointerEventHandler<HTMLDivElement>;
+}) => {
+  const { item, entry, name: label } = row;
+  const isFolder = entry.kind === "directory";
+  const resolvedTheme = useTheme();
+
+  useThumbnailRefresh();
+
+  const { image, pending } = isFolder
+    ? { image: undefined, pending: false }
+    : resolveThumbnailPreview(entry.id, resolvedTheme);
+
+  return (
+    <div
+      data-active={isActive ? "true" : undefined}
+      data-cut={isCut ? "true" : undefined}
+      data-dragging={isDragging ? "true" : undefined}
+      onContextMenu={onContextMenu}
+      onPointerDown={onPointerDown}
+      style={{ height: DETAILED_ROW_HEIGHT }}
+      className="group/row hover:bg-sidebar-accent/60 has-[:focus-visible]:ring-1.5 has-[:focus-visible]:ring-sidebar-ring data-[active=true]:bg-sidebar-accent relative flex w-full items-center gap-2 rounded-lg px-2 outline-hidden transition-colors focus-within:z-10 data-[cut=true]:opacity-50 data-[dragging=true]:opacity-0"
+    >
+      <button
+        {...item.getProps()}
+        type="button"
+        title={label}
+        className="flex min-w-0 flex-1 items-center gap-3 rounded-md text-left outline-hidden"
+      >
+        {isFolder ? (
+          <span className="border-border-quiet bg-muted/30 text-muted-foreground flex size-12 shrink-0 items-center justify-center rounded-md border">
+            <FolderIcon className="size-4" />
+          </span>
+        ) : (
+          <span
+            ref={observe(entry.id)}
+            style={{
+              backgroundColor:
+                resolvedTheme === "dark" ? THUMBNAIL_CANVAS_BG.dark : THUMBNAIL_CANVAS_BG.light,
+            }}
+            className="border-border-quiet relative flex size-12 shrink-0 items-center justify-center overflow-hidden rounded-md border"
+          >
+            {image ? (
+              <img
+                src={image}
+                alt=""
+                loading="lazy"
+                decoding="async"
+                className="size-full object-contain p-1"
+                draggable={false}
+              />
+            ) : pending ? (
+              <Skeleton className="size-full" />
+            ) : (
+              <span className="text-muted-foreground/40 text-lg font-medium">
+                {label.charAt(0).toUpperCase()}
+              </span>
+            )}
+          </span>
+        )}
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="text-sidebar-foreground group-hover/row:text-sidebar-foreground truncate text-sm font-semibold tracking-tight transition-colors">
+            {label}
+          </span>
+          <span className="text-muted-foreground truncate text-xs">
+            <time
+              dateTime={formatDateAttr(entry.modifiedAt)}
+              title={new Date(entry.modifiedAt).toLocaleString()}
+            >
+              {formatRelativeTime(entry.modifiedAt)}
+            </time>
+            {` · ${isFolder ? formatItemCount(childCount ?? 0) : formatFileSize(entry.size)}`}
+          </span>
+        </span>
+      </button>
+      {isDirty || onMenuClick ? (
+        <span className="relative grid shrink-0 items-center justify-items-end">
+          {isDirty ? (
+            <>
+              <span
+                aria-hidden
+                className="col-start-1 row-start-1 flex size-4 items-center justify-center group-hover/row:invisible"
+              >
+                <span className="bg-primary size-1.5 rounded-full" />
+              </span>
+              <span className="sr-only">(unsaved changes)</span>
+            </>
+          ) : null}
+          {onMenuClick ? (
+            <button
+              type="button"
+              aria-label={`Actions for ${label}`}
+              onPointerDown={(event) => event.stopPropagation()}
+              onClick={(event) => {
+                event.stopPropagation();
+                onMenuClick(event);
+              }}
+              className="text-muted-foreground hover:text-foreground focus-visible:ring-sidebar-ring focus-visible:ring-1.5 pointer-events-none col-start-1 row-start-1 rounded p-0.5 opacity-0 outline-none group-focus-within/row:pointer-events-auto group-focus-within/row:opacity-100 group-hover/row:pointer-events-auto group-hover/row:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100"
+            >
+              <MoreVerticalIcon className="size-3.5" />
+            </button>
+          ) : null}
+        </span>
+      ) : null}
+    </div>
   );
 };

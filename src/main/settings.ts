@@ -1,6 +1,6 @@
 import { codedError } from "@shared/errors";
-import { DEFAULT_SETTINGS, normalizeAutosaveSetting } from "@shared/ipc";
-import type { AppSettings, SettingsUpdate, ThemePreference } from "@shared/ipc";
+import { DEFAULT_SETTINGS, normalizeAutosaveSetting, SIDEBAR_VIEW_MODES } from "@shared/ipc";
+import type { AppSettings, SettingsUpdate, SidebarViewMode, ThemePreference } from "@shared/ipc";
 import { BrowserWindow, nativeTheme } from "electron";
 
 import { store } from "./store";
@@ -9,6 +9,9 @@ const THEME_PREFERENCES: readonly ThemePreference[] = ["light", "dark", "system"
 
 const isThemePreference = (value: unknown): value is ThemePreference =>
   THEME_PREFERENCES.some((preference) => preference === value);
+
+const isSidebarViewMode = (value: unknown): value is SidebarViewMode =>
+  SIDEBAR_VIEW_MODES.some((mode) => mode === value);
 
 export const validateSettingsUpdate = (payload: Record<string, unknown>): SettingsUpdate => {
   const update: SettingsUpdate = {};
@@ -66,6 +69,16 @@ export const validateSettingsUpdate = (payload: Record<string, unknown>): Settin
         }
         update[key] = value;
         break;
+      case "sidebarView":
+        if (!isSidebarViewMode(value)) {
+          throw codedError(`Invalid sidebar view: ${JSON.stringify(value)}`, {
+            code: "INVALID",
+            reason: "invalid-payload",
+            field: key,
+          });
+        }
+        update.sidebarView = value;
+        break;
       case "autoDownloadUpdates":
       case "mcpServer":
         if (typeof value !== "boolean") {
@@ -88,14 +101,18 @@ export const validateSettingsUpdate = (payload: Record<string, unknown>): Settin
   return update;
 };
 
-export const getSettings = (): AppSettings => ({
-  theme: store.get("theme") ?? DEFAULT_SETTINGS.theme,
-  autosave: normalizeAutosaveSetting(store.get("autosave")),
-  reopenLastDrawing: store.get("reopenLastDrawing") ?? DEFAULT_SETTINGS.reopenLastDrawing,
-  showRecents: store.get("showRecents") ?? DEFAULT_SETTINGS.showRecents,
-  autoDownloadUpdates: store.get("autoDownloadUpdates") ?? DEFAULT_SETTINGS.autoDownloadUpdates,
-  mcpServer: store.get("mcpServer") ?? DEFAULT_SETTINGS.mcpServer,
-});
+export const getSettings = (): AppSettings => {
+  const sidebarView = store.get("sidebarView");
+  return {
+    theme: store.get("theme") ?? DEFAULT_SETTINGS.theme,
+    autosave: normalizeAutosaveSetting(store.get("autosave")),
+    reopenLastDrawing: store.get("reopenLastDrawing") ?? DEFAULT_SETTINGS.reopenLastDrawing,
+    showRecents: store.get("showRecents") ?? DEFAULT_SETTINGS.showRecents,
+    sidebarView: isSidebarViewMode(sidebarView) ? sidebarView : DEFAULT_SETTINGS.sidebarView,
+    autoDownloadUpdates: store.get("autoDownloadUpdates") ?? DEFAULT_SETTINGS.autoDownloadUpdates,
+    mcpServer: store.get("mcpServer") ?? DEFAULT_SETTINGS.mcpServer,
+  };
+};
 
 export const windowBgColor = () => (nativeTheme.shouldUseDarkColors ? "#181818" : "#ffffff");
 
@@ -137,6 +154,11 @@ export const setSettings = (update: SettingsUpdate): AppSettings => {
   if (clean.showRecents !== undefined) {
     next.showRecents = clean.showRecents;
     store.set("showRecents", clean.showRecents);
+  }
+
+  if (clean.sidebarView !== undefined) {
+    next.sidebarView = clean.sidebarView;
+    store.set("sidebarView", clean.sidebarView);
   }
 
   if (clean.autoDownloadUpdates !== undefined) {

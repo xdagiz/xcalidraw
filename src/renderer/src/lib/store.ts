@@ -46,6 +46,10 @@ const isOpenableFile = (
   entries.some((entry) => entry.id === fileId && entry.kind === "file");
 
 const DRAWING_WAIT_MS = 5_000;
+const initialSettings =
+  typeof window !== "undefined"
+    ? { ...DEFAULT_SETTINGS, theme: readStoredTheme(window.localStorage) }
+    : DEFAULT_SETTINGS;
 
 const looksWindowsPath = (value: string) => /^[a-zA-Z]:/.test(value) || value.includes("\\");
 
@@ -279,6 +283,15 @@ export const isUnsaved = (fileId: string, state: UnsavedSource) =>
   state.getSession(fileId)?.isDirty() ?? state.rawDirtyById[fileId] !== undefined;
 
 export const useStore = create<State>((set, get) => {
+  let settingsRequest = 0;
+  let settledSettings = initialSettings;
+  let settingsQueue: Promise<void> = Promise.resolve();
+  const pendingSettings = new Map<number, SettingsUpdate>();
+  const settingsWithPendingUpdates = () => {
+    const settings = { ...settledSettings };
+    for (const update of pendingSettings.values()) Object.assign(settings, update);
+    return settings;
+  };
   const {
     gateConflictedSave,
     recoverMissingOpenFile,
@@ -456,10 +469,7 @@ export const useStore = create<State>((set, get) => {
     paletteOpen: false,
     editorPaletteOpen: false,
     searchOpen: false,
-    settings:
-      typeof window !== "undefined"
-        ? { ...DEFAULT_SETTINGS, theme: readStoredTheme(window.localStorage) }
-        : DEFAULT_SETTINGS,
+    settings: initialSettings,
 
     loadSnapshot: (snapshot) => {
       resetConflicts();
@@ -1020,8 +1030,9 @@ export const useStore = create<State>((set, get) => {
     initSettings: async () => {
       try {
         const settings = await window.api.settings.get();
+        settledSettings = settings;
         writeStoredTheme(window.localStorage, settings.theme);
-        set({ settings });
+        set({ settings: settingsWithPendingUpdates() });
       } catch (error) {
         console.error("failed to load settings:", error);
         toast.add({
@@ -1033,10 +1044,26 @@ export const useStore = create<State>((set, get) => {
     },
 
     updateSettings: async (updated) => {
-      const settings = await window.api.settings.update(updated);
-      writeStoredTheme(window.localStorage, settings.theme);
-      set({ settings });
-      return true;
+      const request = ++settingsRequest;
+      pendingSettings.set(request, updated);
+      set({ settings: settingsWithPendingUpdates() });
+
+      const operation = settingsQueue.then(async () => {
+        try {
+          const settings = await window.api.settings.update(updated);
+          settledSettings = settings;
+          writeStoredTheme(window.localStorage, settings.theme);
+          return true;
+        } finally {
+          pendingSettings.delete(request);
+          set({ settings: settingsWithPendingUpdates() });
+        }
+      });
+      settingsQueue = operation.then(
+        () => undefined,
+        () => undefined,
+      );
+      return operation;
     },
 
     pickAndSwitchFolder: async () => {

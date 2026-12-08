@@ -175,6 +175,7 @@ export const requireContextMenuRequest = (request: unknown): ContextMenuRequest 
       field: "request",
     });
   }
+
   const { items, x, y } = request;
   if (!Array.isArray(items) || items.length === 0) {
     throw codedError("Context menu items must be a non-empty array", {
@@ -183,6 +184,7 @@ export const requireContextMenuRequest = (request: unknown): ContextMenuRequest 
       field: "items",
     });
   }
+
   if (items.length > MAX_CONTEXT_MENU_ITEMS) {
     throw codedError(`Context menu items must be at most ${MAX_CONTEXT_MENU_ITEMS}`, {
       code: "TOO_LARGE",
@@ -190,6 +192,7 @@ export const requireContextMenuRequest = (request: unknown): ContextMenuRequest 
       limit: MAX_CONTEXT_MENU_ITEMS,
     });
   }
+
   if (
     typeof x !== "number" ||
     typeof y !== "number" ||
@@ -202,6 +205,7 @@ export const requireContextMenuRequest = (request: unknown): ContextMenuRequest 
       field: "x",
     });
   }
+
   if (x < 0 || y < 0) {
     throw codedError("Context menu position must not be negative", {
       code: "INVALID",
@@ -209,6 +213,7 @@ export const requireContextMenuRequest = (request: unknown): ContextMenuRequest 
       field: "x",
     });
   }
+
   return {
     items: items.map((item) => {
       if (!isRecord(item)) {
@@ -240,7 +245,22 @@ export const requireContextMenuRequest = (request: unknown): ContextMenuRequest 
           field: "label",
         });
       }
-      return { id: item.id, label: item.label };
+
+      if (item.checked !== undefined && typeof item.checked !== "boolean") {
+        throw codedError("Context menu item checked must be a boolean", {
+          code: "INVALID",
+          reason: "invalid-payload",
+          field: "checked",
+        });
+      }
+
+      const normalized: { id: string; label: string; checked?: boolean } = {
+        id: item.id,
+        label: item.label,
+      };
+
+      if (typeof item.checked === "boolean") normalized.checked = item.checked;
+      return normalized;
     }),
     x,
     y,
@@ -601,11 +621,21 @@ export const registerIpcHandlers = (deps: Deps) => {
         resolveSelection(value);
       };
 
-      const template = items.map((item) => ({
-        label: item.label,
-        enabled: true,
-        click: () => settle(item.id),
-      }));
+      const template = items.map((item) =>
+        item.checked === undefined
+          ? {
+              label: item.label,
+              enabled: true,
+              click: () => settle(item.id),
+            }
+          : {
+              label: item.label,
+              type: "checkbox" as const,
+              checked: item.checked,
+              enabled: true,
+              click: () => settle(item.id),
+            },
+      );
 
       const menu = Menu.buildFromTemplate(template);
       const zoomFactor = win.webContents.getZoomFactor();

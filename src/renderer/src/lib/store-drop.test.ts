@@ -131,3 +131,37 @@ describe("import file drops", () => {
     await importing;
   });
 });
+
+describe("settings updates", () => {
+  it("rolls back overlapping failures to settled settings", async () => {
+    let rejectFirst: ((error: Error) => void) | undefined;
+    let rejectSecond: ((error: Error) => void) | undefined;
+    const update = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            rejectFirst = reject;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            rejectSecond = reject;
+          }),
+      );
+    vi.stubGlobal("window", { api: { settings: { update } }, localStorage: { setItem: vi.fn() } });
+    const settledTheme = useStore.getState().settings.theme;
+
+    const first = useStore.getState().updateSettings({ theme: "light" });
+    const second = useStore.getState().updateSettings({ theme: "dark" });
+    await vi.waitFor(() => expect(rejectFirst).toBeDefined());
+    rejectFirst?.(new Error("first failed"));
+    await expect(first).rejects.toThrow("first failed");
+    await vi.waitFor(() => expect(rejectSecond).toBeDefined());
+    rejectSecond?.(new Error("second failed"));
+    await expect(second).rejects.toThrow("second failed");
+
+    expect(useStore.getState().settings.theme).toBe(settledTheme);
+  });
+});

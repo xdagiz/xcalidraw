@@ -7,7 +7,7 @@ const COPY_EXT = ".excalidraw";
 export type RendererStoreKey = "lastOpenedFileId" | "libraryItems" | "recentFiles" | "viewports";
 
 export type ContextMenuRequest = {
-  items: { id: string; label: string }[];
+  items: { id: string; label: string; checked?: boolean }[];
   x: number;
   y: number;
 };
@@ -93,6 +93,9 @@ export type FileDeleteMode = (typeof FILE_DELETE_MODES)[number];
 
 export type ThemePreference = "light" | "dark" | "system";
 export const DEFAULT_THEME: ThemePreference = "system";
+
+export const SIDEBAR_VIEW_MODES = ["list", "detailed"] as const;
+export type SidebarViewMode = (typeof SIDEBAR_VIEW_MODES)[number];
 
 export type DrawingInfo = {
   path: string | null;
@@ -185,6 +188,7 @@ export type StoreType = {
   autosave?: unknown;
   reopenLastDrawing?: boolean;
   showRecents?: boolean;
+  sidebarView?: SidebarViewMode;
   autoDownloadUpdates?: boolean;
   mcpServer?: boolean;
 };
@@ -268,6 +272,7 @@ export type AppSettings = {
   autosave: AutosaveSetting;
   reopenLastDrawing: boolean;
   showRecents: boolean;
+  sidebarView: SidebarViewMode;
   autoDownloadUpdates: boolean;
   mcpServer: boolean;
 };
@@ -279,6 +284,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   autosave: DEFAULT_AUTOSAVE,
   reopenLastDrawing: true,
   showRecents: true,
+  sidebarView: "list",
   autoDownloadUpdates: false,
   mcpServer: false,
 };

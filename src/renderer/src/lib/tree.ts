@@ -51,6 +51,7 @@ export type VisibleTreeEntry = {
 export const flattenVisibleEntries = (
   childIndex: Map<string | null, FileEntry[]>,
   expandedIds: Set<string>,
+  rootParentId: string | null = null,
 ): VisibleTreeEntry[] => {
   const visible: VisibleTreeEntry[] = [];
 
@@ -62,7 +63,7 @@ export const flattenVisibleEntries = (
     });
   };
 
-  walk(childIndex.get(null) ?? [], 0);
+  walk(childIndex.get(rootParentId) ?? [], 0);
   return visible;
 };
 
@@ -159,9 +160,10 @@ export const dropParentAtOffset = (
   rows: readonly DropRow[],
   offsetPx: number,
   rowHeight: number,
+  rootParentId: string | null = null,
 ) => {
-  if (rowHeight <= 0 || rows.length === 0) return null;
-  if (offsetPx < 0 || offsetPx >= rows.length * rowHeight) return null;
+  if (rowHeight <= 0 || rows.length === 0) return rootParentId;
+  if (offsetPx < 0 || offsetPx >= rows.length * rowHeight) return rootParentId;
   const row = rows[Math.floor(offsetPx / rowHeight)];
   if (!row) return null;
   return row.kind === "directory" ? row.id : row.parentId;

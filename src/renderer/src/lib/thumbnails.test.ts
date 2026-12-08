@@ -14,6 +14,8 @@ const entry = (id: string, modifiedAt = 100, size = 10): FileEntry => ({
   dev: "1",
 });
 
+const thumbnailConsumer = Symbol();
+
 const pair = {
   light: "data:image/png;base64,AAAA",
   dark: "data:image/png;base64,BBBB",
@@ -43,6 +45,27 @@ describe("thumbnail store", () => {
     expect(listener).toHaveBeenCalled();
   });
 
+  it("keeps records outside a partial subset unless pruning is requested", async () => {
+    const deps = makeDeps();
+    const store = createThumbnailStore(deps);
+    const record = (fileId: string): ThumbnailRecord => ({
+      fileId,
+      mtimeMs: 100,
+      size: 10,
+      ino: "1",
+      dev: "1",
+      ...pair,
+    });
+    deps.apiFetch.mockResolvedValue([record("a.excalidraw"), record("b.excalidraw")]);
+
+    await store.hydrate([entry("a.excalidraw"), entry("b.excalidraw")]);
+    store.syncWithEntries([entry("a.excalidraw")], { prune: false });
+    expect(store.getRecord("b.excalidraw")?.light).toBe(pair.light);
+
+    store.syncWithEntries([entry("a.excalidraw")]);
+    expect(store.getRecord("b.excalidraw")).toBeUndefined();
+  });
+
   it("syncWithEntries enqueues exactly the stale set and skips fresh records", async () => {
     const deps = makeDeps();
     const store = createThumbnailStore(deps);
@@ -53,7 +76,7 @@ describe("thumbnail store", () => {
     await store.hydrate([entry("fresh.excalidraw")]);
     deps.generate.mockClear();
 
-    store.setVisible("stale.excalidraw", true);
+    store.setVisible("stale.excalidraw", thumbnailConsumer, true);
     store.syncWithEntries([entry("fresh.excalidraw"), entry("stale.excalidraw", 200, 20)]);
 
     await vi.waitFor(() => {
@@ -72,10 +95,27 @@ describe("thumbnail store", () => {
     expect(deps.generate).not.toHaveBeenCalled();
     expect(store.isPending("hidden.excalidraw")).toBe(false);
 
-    store.setVisible("hidden.excalidraw", true);
+    store.setVisible("hidden.excalidraw", thumbnailConsumer, true);
 
     await vi.waitFor(() => {
       expect(deps.generate).toHaveBeenCalledWith("hidden.excalidraw");
+    });
+  });
+
+  it("keeps a file visible while another consumer still sees it", async () => {
+    const deps = makeDeps();
+    const store = createThumbnailStore(deps);
+    const firstConsumer = Symbol();
+    const secondConsumer = Symbol();
+    const target = entry("shared.excalidraw");
+
+    store.syncWithEntries([target]);
+    store.setVisible(target.id, firstConsumer, true);
+    store.setVisible(target.id, secondConsumer, true);
+    store.setVisible(target.id, firstConsumer, false);
+
+    await vi.waitFor(() => {
+      expect(deps.generate).toHaveBeenCalledWith(target.id);
     });
   });
 
@@ -84,14 +124,14 @@ describe("thumbnail store", () => {
     const store = createThumbnailStore(deps);
 
     store.syncWithEntries([entry("late.excalidraw"), entry("kept.excalidraw")]);
-    store.setVisible("kept.excalidraw", true);
+    store.setVisible("kept.excalidraw", thumbnailConsumer, true);
 
     await vi.waitFor(() => {
       expect(deps.generate).toHaveBeenCalledTimes(1);
       expect(deps.generate).toHaveBeenCalledWith("kept.excalidraw");
     });
 
-    store.setVisible("late.excalidraw", true);
+    store.setVisible("late.excalidraw", thumbnailConsumer, true);
 
     await vi.waitFor(() => {
       expect(deps.generate).toHaveBeenCalledTimes(2);
@@ -128,8 +168,8 @@ describe("thumbnail store", () => {
     const store = createThumbnailStore(deps);
     deps.generate.mockRejectedValueOnce(new Error("boom"));
 
-    store.setVisible("bad.excalidraw", true);
-    store.setVisible("good.excalidraw", true);
+    store.setVisible("bad.excalidraw", thumbnailConsumer, true);
+    store.setVisible("good.excalidraw", thumbnailConsumer, true);
     store.syncWithEntries([entry("bad.excalidraw"), entry("good.excalidraw")]);
 
     await vi.waitFor(() => {
@@ -137,6 +177,32 @@ describe("thumbnail store", () => {
       expect(store.getRecord("good.excalidraw")).toBeDefined();
     });
     expect(store.getRecord("bad.excalidraw")).toBeUndefined();
+  });
+
+  it("requeues visible work when a cancelled generation for the same file finishes", async () => {
+    const deps = makeDeps();
+    let releaseFirst: (() => void) | undefined;
+    deps.generate.mockImplementationOnce(
+      () =>
+        new Promise<ThumbnailPair>((resolvePromise) => {
+          releaseFirst = () => resolvePromise(pair);
+        }),
+    );
+    const store = createThumbnailStore(deps);
+    const target = entry("returning.excalidraw");
+
+    store.setVisible(target.id, thumbnailConsumer, true);
+    store.syncWithEntries([target]);
+    await vi.waitFor(() => expect(releaseFirst).toBeDefined());
+
+    store.cancelPending();
+    store.syncWithEntries([target]);
+    releaseFirst?.();
+
+    await vi.waitFor(() => {
+      expect(deps.generate).toHaveBeenCalledTimes(2);
+      expect(store.getRecord(target.id)).toBeDefined();
+    });
   });
 
   it("cancelPending stops the queue before later jobs run", async () => {
@@ -154,8 +220,8 @@ describe("thumbnail store", () => {
     );
 
     const store = createThumbnailStore(deps);
-    store.setVisible("slow.excalidraw", true);
-    store.setVisible("next.excalidraw", true);
+    store.setVisible("slow.excalidraw", thumbnailConsumer, true);
+    store.setVisible("next.excalidraw", thumbnailConsumer, true);
     store.syncWithEntries([entry("slow.excalidraw"), entry("next.excalidraw")]);
 
     expect(store.isPending("next.excalidraw")).toBe(true);
@@ -181,8 +247,8 @@ describe("thumbnail store", () => {
       return Promise.resolve(pair);
     });
 
-    store.setVisible("slow.excalidraw", true);
-    store.setVisible("next.excalidraw", true);
+    store.setVisible("slow.excalidraw", thumbnailConsumer, true);
+    store.setVisible("next.excalidraw", thumbnailConsumer, true);
     store.syncWithEntries([entry("slow.excalidraw")]);
     await vi.waitFor(() => expect(releaseFirst).toBeDefined());
 
@@ -200,7 +266,7 @@ describe("thumbnail store", () => {
     const deps = makeDeps();
     const store = createThumbnailStore(deps);
 
-    store.setVisible("doc.excalidraw", true);
+    store.setVisible("doc.excalidraw", thumbnailConsumer, true);
     store.syncWithEntries([entry("doc.excalidraw", 100)]);
     await vi.waitFor(() => expect(deps.apiPut).toHaveBeenCalledTimes(1));
 
@@ -213,7 +279,7 @@ describe("thumbnail store", () => {
     const deps = makeDeps();
     const store = createThumbnailStore(deps);
 
-    store.setVisible("doc.excalidraw", true);
+    store.setVisible("doc.excalidraw", thumbnailConsumer, true);
     store.syncWithEntries([{ ...entry("doc.excalidraw", 100), ino: "1", dev: "1" }]);
     await vi.waitFor(() => expect(deps.apiPut).toHaveBeenCalledTimes(1));
 
@@ -237,7 +303,7 @@ describe("thumbnail store", () => {
     );
     const store = createThumbnailStore(deps);
 
-    store.setVisible("doc.excalidraw", true);
+    store.setVisible("doc.excalidraw", thumbnailConsumer, true);
     store.syncWithEntries([{ ...entry("doc.excalidraw", 100), ino: "1", dev: "1" }]);
     await vi.waitFor(() => expect(releaseFirst).toBeDefined());
 

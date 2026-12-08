@@ -27,8 +27,8 @@ export type ThumbnailStore = {
   isPending: (fileId: string) => boolean;
   subscribe: (listener: () => void) => () => void;
   hydrate: (entries: FileEntry[]) => Promise<void>;
-  syncWithEntries: (entries: FileEntry[]) => void;
-  setVisible: (fileId: string, visible: boolean) => void;
+  syncWithEntries: (entries: FileEntry[], opts?: { prune?: boolean }) => void;
+  setVisible: (fileId: string, consumerId: symbol, visible: boolean) => void;
   force: (entry: FileEntry) => void;
   cancelPending: () => void;
 };
@@ -64,6 +64,7 @@ export const createThumbnailStore = (deps: ThumbnailStoreDeps): ThumbnailStore =
   const queue = new Map<string, FileEntry>();
   const inFlight = new Set<string>();
   const visible = new Set<string>();
+  const visibleConsumers = new Map<string, Set<symbol>>();
   const known = new Map<string, FileEntry>();
   const overflow = new Map<string, FileEntry>();
 
@@ -156,11 +157,14 @@ export const createThumbnailStore = (deps: ThumbnailStoreDeps): ThumbnailStore =
       console.error(`thumbnail generation failed for ${entry.id}`, error);
     } finally {
       inFlight.delete(entry.id);
-      if (completed) {
-        const latest = known.get(entry.id);
-        if (latest && myEpoch === epoch && !covers(records.get(entry.id), latest)) {
-          if (tryEnqueueEntry(latest)) slotPump.kick();
-        }
+      const latest = known.get(entry.id);
+      if (
+        latest &&
+        (myEpoch !== epoch || completed) &&
+        !covers(records.get(entry.id), latest) &&
+        tryEnqueueEntry(latest)
+      ) {
+        slotPump.kick();
       }
     }
   };
@@ -197,7 +201,7 @@ export const createThumbnailStore = (deps: ThumbnailStoreDeps): ThumbnailStore =
       } while (queue.size > 0);
     } finally {
       running = false;
-      if (queue.size > 0 && myEpoch === epoch) slotPump.kick();
+      if (queue.size > 0) slotPump.kick();
     }
   };
 
@@ -245,27 +249,29 @@ export const createThumbnailStore = (deps: ThumbnailStoreDeps): ThumbnailStore =
       return task;
     },
 
-    syncWithEntries: (entries) => {
+    syncWithEntries: (entries, { prune = true } = {}) => {
       const present = new Set<string>();
       for (const entry of entries) {
         if (entry.kind !== "file") continue;
         present.add(entry.id);
       }
 
-      for (const id of records.keys()) {
-        if (!present.has(id)) records.delete(id);
-      }
+      if (prune) {
+        for (const id of records.keys()) {
+          if (!present.has(id)) records.delete(id);
+        }
 
-      for (const id of known.keys()) {
-        if (!present.has(id)) known.delete(id);
-      }
+        for (const id of known.keys()) {
+          if (!present.has(id)) known.delete(id);
+        }
 
-      for (const id of queue.keys()) {
-        if (!present.has(id)) queue.delete(id);
-      }
+        for (const id of queue.keys()) {
+          if (!present.has(id)) queue.delete(id);
+        }
 
-      for (const id of overflow.keys()) {
-        if (!present.has(id)) overflow.delete(id);
+        for (const id of overflow.keys()) {
+          if (!present.has(id)) overflow.delete(id);
+        }
       }
 
       while (records.size > 1000) {
@@ -289,28 +295,38 @@ export const createThumbnailStore = (deps: ThumbnailStoreDeps): ThumbnailStore =
       if (queue.size > 0) slotPump.kick();
     },
 
-    setVisible: (fileId, isVisible) => {
+    setVisible: (fileId, consumerId, isVisible) => {
+      let consumers = visibleConsumers.get(fileId);
       if (isVisible) {
-        if (visible.has(fileId)) visible.delete(fileId);
-        else if (visible.size >= 1000) {
-          for (const candidate of visible) {
-            if (!queue.has(candidate) && !inFlight.has(candidate)) {
-              visible.delete(candidate);
-              break;
+        if (!consumers) {
+          if (visible.size >= 1000) {
+            for (const candidate of visible) {
+              if (!queue.has(candidate) && !inFlight.has(candidate)) {
+                visible.delete(candidate);
+                visibleConsumers.delete(candidate);
+                break;
+              }
             }
+            if (visible.size >= 1000) return;
           }
-          if (visible.size >= 1000) return;
+          consumers = new Set();
+          visibleConsumers.set(fileId, consumers);
+          visible.add(fileId);
+        } else {
+          visible.delete(fileId);
+          visible.add(fileId);
         }
-        visible.add(fileId);
+        consumers.add(consumerId);
       } else {
+        if (!consumers?.delete(consumerId) || consumers.size > 0) return;
+        visibleConsumers.delete(fileId);
         visible.delete(fileId);
         queue.delete(fileId);
         overflow.delete(fileId);
         refillFromOverflow();
         if (queue.size > 0) slotPump.kick();
+        return;
       }
-
-      if (!isVisible) return;
 
       const entry = known.get(fileId);
       if (!entry) return;
