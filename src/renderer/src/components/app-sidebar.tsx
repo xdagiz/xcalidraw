@@ -836,6 +836,29 @@ export const AppSidebar = ({ onOpenSettings }: { onOpenSettings: () => void }) =
     [],
   );
 
+  const handlePasteKeyDown = useCallback(
+    (event: React.KeyboardEvent<HTMLDivElement>) => {
+      if (
+        event.defaultPrevented ||
+        event.target instanceof HTMLInputElement ||
+        dialogsOpen ||
+        renamingId !== null
+      ) {
+        return;
+      }
+
+      const mod = (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey;
+      if (!mod || event.key.toLowerCase() !== "v") return;
+
+      event.preventDefault();
+      const target =
+        focusedEntry() ??
+        (isDetailed && activeFolderId ? (entriesById.get(activeFolderId) ?? null) : null);
+      void pasteAt(target);
+    },
+    [activeFolderId, dialogsOpen, entriesById, focusedEntry, isDetailed, pasteAt, renamingId],
+  );
+
   const handleContainerKeyDown = useCallback(
     (event: React.KeyboardEvent<HTMLDivElement>) => {
       if (event.target instanceof HTMLInputElement) return;
@@ -844,12 +867,6 @@ export const AppSidebar = ({ onOpenSettings }: { onOpenSettings: () => void }) =
       const mod = (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey;
       if (mod && !dialogsOpen && renamingId === null) {
         const key = event.key.toLowerCase();
-        if (key === "v") {
-          event.preventDefault();
-          void pasteAt(focusedEntry());
-          return;
-        }
-
         if (key === "c" || key === "x") {
           const current = focusedEntry();
           if (!current) return;
@@ -913,7 +930,6 @@ export const AppSidebar = ({ onOpenSettings }: { onOpenSettings: () => void }) =
       dialogsOpen,
       focusedEntry,
       openDelete,
-      pasteAt,
       rememberClipboard,
       renamingId,
       scrollFocusedRowIntoView,
@@ -1354,6 +1370,7 @@ export const AppSidebar = ({ onOpenSettings }: { onOpenSettings: () => void }) =
         >
           <ScrollAreaPrimitive.Viewport
             ref={contentRef}
+            onKeyDown={handlePasteKeyDown}
             onScroll={handleContentScroll}
             data-slot="sidebar-scroll-viewport"
             className={
