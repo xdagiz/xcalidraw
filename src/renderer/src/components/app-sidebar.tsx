@@ -268,10 +268,15 @@ export const AppSidebar = ({ onOpenSettings }: { onOpenSettings: () => void }) =
       } else if (entries.length > 0) {
         expandIds(ancestorIdsOf(openFileId));
         if (isDetailed) {
-          frame = requestAnimationFrame(() => {
+          const parentFolderId = parentFolderOf(openFileId, entriesById);
+          if (parentFolderId !== activeFolderId) {
+            frame = requestAnimationFrame(() => {
+              handledOpenFileId.current = openFileId;
+              navigateToFolder(parentFolderId);
+            });
+          } else {
             handledOpenFileId.current = openFileId;
-            navigateToFolder(parentFolderOf(openFileId, entriesById));
-          });
+          }
         } else {
           handledOpenFileId.current = openFileId;
         }
@@ -280,7 +285,15 @@ export const AppSidebar = ({ onOpenSettings }: { onOpenSettings: () => void }) =
     return () => {
       if (frame !== undefined) cancelAnimationFrame(frame);
     };
-  }, [openFileId, expandIds, entries.length, entriesById, isDetailed, navigateToFolder]);
+  }, [
+    openFileId,
+    expandIds,
+    entries.length,
+    entriesById,
+    isDetailed,
+    activeFolderId,
+    navigateToFolder,
+  ]);
 
   useEffect(() => {
     if (!openFileId) revealedFileId.current = null;
