@@ -284,7 +284,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   autosave: DEFAULT_AUTOSAVE,
   reopenLastDrawing: true,
   showRecents: true,
-  sidebarView: "list",
+  sidebarView: "detailed",
   autoDownloadUpdates: false,
   mcpServer: false,
 };

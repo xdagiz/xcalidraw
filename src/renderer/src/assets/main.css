@@ -305,16 +305,6 @@
   transition: transform 220ms ease-out;
 }
 
-.seg-thumb-3 {
-  --seg-cols: 3;
-  --seg-gap-total: 8px;
-}
-
-.seg-thumb-6 {
-  --seg-cols: 6;
-  --seg-gap-total: 20px;
-}
-
 .dark .seg-thumb {
   background-color: color-mix(in oklch, var(--background), white 12%);
   box-shadow:
