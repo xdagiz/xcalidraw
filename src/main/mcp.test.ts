@@ -39,6 +39,11 @@ const TOOL_NAMES = [
   "search_libraries",
   "get_library",
   "insert_library_item",
+  "list_tree",
+  "search_elements",
+  "get_elements",
+  "focus_view",
+  "create_table",
 ];
 
 type Rpc = {

@@ -28,8 +28,6 @@
 
 3. Then ask your agent to draw!
 
-Agents can list, open and create drawings, add, change and delete elements, and use any [Excalidraw library](https://libraries.excalidraw.com).
-
 ## Download
 
 Get the latest Windows, macOS, and Linux builds from [GitHub Releases](https://github.com/xdagiz/xcalidraw/releases).

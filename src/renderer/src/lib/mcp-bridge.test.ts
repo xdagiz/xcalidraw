@@ -5,6 +5,9 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   createMcpHandler,
+  fitColumnWidths,
+  globToRegExp,
+  matchesSearch,
   normalizeLinearPoints,
   withFreshIds,
   type McpCanvas,
@@ -26,7 +29,10 @@ const entry = (id: string): FileEntry => ({
 
 const fakeApi = (elements: unknown[]): ExcalidrawImperativeAPI =>
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- only the read path is exercised
-  ({ getSceneElements: () => elements }) as unknown as ExcalidrawImperativeAPI;
+  ({
+    getSceneElements: () => elements,
+    getSceneElementsIncludingDeleted: () => elements,
+  }) as unknown as ExcalidrawImperativeAPI;
 
 const setup = (overrides: Partial<McpHandlerDeps> = {}) => {
   let openFileId: string | null = null;
@@ -49,6 +55,18 @@ const setup = (overrides: Partial<McpHandlerDeps> = {}) => {
   };
   return createMcpHandler(deps);
 };
+
+describe("fitColumnWidths", () => {
+  it("keeps the table within maxWidth", () => {
+    const widths = fitColumnWidths(
+      Array.from({ length: 12 }, () => 320),
+      1000,
+    );
+    expect(widths.reduce((sum, width) => sum + width, 0)).toBe(1000);
+    expect(widths.every((width) => width >= 64)).toBe(true);
+    expect(fitColumnWidths([100, 100, 100, 100], 240)).toEqual([60, 60, 60, 60]);
+  });
+});
 
 describe("createMcpHandler", () => {
   it("asks the agent to open a drawing when none is open", async () => {
@@ -108,6 +126,29 @@ describe("createMcpHandler", () => {
     await expect(
       handle("insert_elements", { drawingId: "/d/a.excalidraw", elements: [{ id: "x" }] }),
     ).rejects.toThrow("changed");
+  });
+
+  it("counts only live children when focusing a frame", async () => {
+    const elements = [
+      { id: "frame", type: "frame", isDeleted: false, frameId: null },
+      { id: "inside", type: "rectangle", isDeleted: false, frameId: "frame" },
+      { id: "deleted", type: "rectangle", isDeleted: true, frameId: "frame" },
+      { id: "outside", type: "rectangle", isDeleted: false, frameId: null },
+    ];
+    const api = fakeApi(elements);
+    const scrollToContent = vi.fn();
+    Object.assign(api, { scrollToContent });
+    const canvas: McpCanvas = { api, fileId: "/d/a.excalidraw", isReady: () => true };
+    const handle = setup({
+      getOpenFileId: () => "/d/a.excalidraw",
+      getCanvas: () => canvas,
+    });
+    const result = await handle("focus_view", { frameId: "frame" });
+    expect(result).toEqual({ frameId: "frame", count: 1, ids: undefined });
+    expect(scrollToContent).toHaveBeenCalledWith(
+      elements[0],
+      expect.objectContaining({ fitToViewport: true }),
+    );
   });
 });
 
@@ -171,6 +212,37 @@ describe("normalizeLinearPoints", () => {
   it("ignores shapes", () => {
     const box = linearElement("rectangle", 400, []);
     expect(normalizeLinearPoints(box)).toBe(box);
+  });
+});
+
+const searchable = (overrides: Record<string, unknown>): OrderedExcalidrawElement =>
+  ({ id: "x", type: "rectangle", ...overrides }) as unknown as OrderedExcalidrawElement;
+
+describe("matchesSearch", () => {
+  it("matches text, frame names and ids without caring about case", () => {
+    expect(
+      matchesSearch(searchable({ type: "text", text: "API Gateway" }), { query: "gateway" }),
+    ).toBe(true);
+    expect(matchesSearch(searchable({ type: "frame", name: "Overview" }), { query: "over" })).toBe(
+      true,
+    );
+    expect(matchesSearch(searchable({ id: "api-box" }), { query: "api-box" })).toBe(true);
+    expect(matchesSearch(searchable({ type: "text", text: "API Gateway" }), { query: "db" })).toBe(
+      false,
+    );
+  });
+
+  it("filters by type and supports globs", () => {
+    expect(matchesSearch(searchable({ type: "arrow" }), { type: "rectangle" })).toBe(false);
+    expect(matchesSearch(searchable({ id: "arrow-1" }), { glob: "arr*" })).toBe(true);
+    expect(matchesSearch(searchable({ type: "text", text: "api-1" }), { glob: "api-?" })).toBe(
+      true,
+    );
+  });
+
+  it("escapes regex characters in globs", () => {
+    expect(globToRegExp("a.b").test("a.b")).toBe(true);
+    expect(globToRegExp("a.b").test("axb")).toBe(false);
   });
 });
 

@@ -2,9 +2,11 @@ import type { ExcalidrawElementSkeleton } from "@excalidraw/excalidraw/data/tran
 import type { ElementUpdate } from "@excalidraw/excalidraw/element/mutateElement";
 import type {
   ExcalidrawElement,
+  ExcalidrawFrameElement,
+  NonDeleted,
   OrderedExcalidrawElement,
 } from "@excalidraw/excalidraw/element/types";
-import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
+import type { AppState, ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import { isRecord } from "@shared/errors";
 import type { FileEntry } from "@shared/ipc";
 
@@ -177,9 +179,12 @@ const GAP = 80;
 const loadExcalidraw = () => import("@excalidraw/excalidraw");
 
 // Compact view for agents: enough to reference, move and connect elements.
-export const summarizeElements = (elements: readonly ExcalidrawElement[]) =>
+export const summarizeElements = (
+  elements: readonly ExcalidrawElement[],
+  { includeDeleted = false }: { includeDeleted?: boolean } = {},
+) =>
   elements
-    .filter((element) => !element.isDeleted)
+    .filter((element) => includeDeleted || !element.isDeleted)
     .map((element) => {
       const summary: Record<string, unknown> = {
         id: element.id,
@@ -212,6 +217,148 @@ export const summarizeElements = (elements: readonly ExcalidrawElement[]) =>
 
 const drawingChanged = () =>
   new Error("The open drawing changed in xcalidraw. Call get_open_drawing and retry.");
+
+const textFields = (element: ExcalidrawElement) => {
+  const fields = [element.id];
+  if (element.type === "text") fields.push(element.text);
+  if (element.type === "frame" && element.name) fields.push(element.name);
+  return fields;
+};
+
+export const globToRegExp = (glob: string) => {
+  const escaped = glob.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`^${escaped.replaceAll("\\*", ".*").replaceAll("\\?", ".")}$`, "i");
+};
+
+export const matchesSearch = (
+  element: ExcalidrawElement,
+  { query, type, glob }: { query?: string; type?: string; glob?: string },
+) => {
+  if (type && element.type !== type) return false;
+
+  const needle = query?.trim().toLowerCase();
+  const pattern = glob?.trim() ? globToRegExp(glob.trim()) : null;
+  if (!needle && !pattern) return true;
+
+  const fields = textFields(element);
+  if (needle && !fields.some((field) => field.toLowerCase().includes(needle))) return false;
+  if (pattern && !fields.some((field) => pattern.test(field))) return false;
+
+  return true;
+};
+
+type ExportScope = {
+  elements: readonly ExcalidrawElement[];
+  frame?: ExcalidrawFrameElement;
+};
+
+const scopeOf = (
+  scene: readonly ExcalidrawElement[],
+  ids: unknown,
+  frameId: unknown,
+): ExportScope => {
+  if (frameId !== undefined) {
+    if (typeof frameId !== "string") throw new Error("frameId must be an element id.");
+    if (Array.isArray(ids) && ids.length > 0) {
+      throw new Error("Pass either ids or frameId, not both.");
+    }
+
+    const frame = scene.find(
+      (element): element is ExcalidrawFrameElement =>
+        element.id === frameId && element.type === "frame" && !element.isDeleted,
+    );
+    if (!frame) throw new Error(`No frame with id ${JSON.stringify(frameId)}.`);
+
+    return {
+      elements: scene.filter((element) => element.frameId === frame.id),
+      frame,
+    };
+  }
+
+  if (Array.isArray(ids) && ids.length > 0) {
+    const wanted = new Set(ids.filter((id): id is string => typeof id === "string"));
+    const elements = scene.filter((element) => wanted.has(element.id) && !element.isDeleted);
+    if (elements.length === 0) throw new Error("No elements match those ids.");
+    return { elements };
+  }
+
+  return { elements: scene };
+};
+
+const MIN_COLUMN_WIDTH = 64;
+
+export const fitColumnWidths = (
+  desired: readonly number[],
+  maxWidth: number,
+  minWidth = MIN_COLUMN_WIDTH,
+) => {
+  const count = desired.length;
+  if (count === 0) return [];
+  if (maxWidth < count) {
+    throw new Error(`maxWidth must be at least ${count} for ${count} columns.`);
+  }
+
+  const floorWidth = Math.min(minWidth, Math.floor(maxWidth / count));
+  const base = desired.map((width) => Math.max(floorWidth, Math.round(width)));
+  const total = base.reduce((sum, width) => sum + width, 0);
+  if (total <= maxWidth) return base;
+
+  const flexible = base.map((width) => width - floorWidth);
+  const flexibleTotal = flexible.reduce((sum, width) => sum + width, 0);
+  const available = maxWidth - count * floorWidth;
+  const exact = flexible.map((width) => (width * available) / flexibleTotal);
+  const widths = exact.map((width) => floorWidth + Math.floor(width));
+  let remaining = maxWidth - widths.reduce((sum, width) => sum + width, 0);
+  const order = exact
+    .map((width, index) => ({ index, fraction: width - Math.floor(width) }))
+    .toSorted((a, b) => b.fraction - a.fraction || a.index - b.index);
+
+  for (const entry of order) {
+    if (remaining === 0) break;
+    const current = widths[entry.index];
+    if (current === undefined) continue;
+    widths[entry.index] = current + 1;
+    remaining -= 1;
+  }
+
+  return widths;
+};
+
+const isLiveElement = <T extends ExcalidrawElement>(element: T): element is NonDeleted<T> =>
+  !element.isDeleted;
+
+const numberOr = (value: unknown, fallback: number) =>
+  typeof value === "number" && Number.isFinite(value) ? value : fallback;
+
+const appStateSummary = (appState: AppState) => ({
+  viewBackgroundColor: appState.viewBackgroundColor,
+  theme: appState.theme,
+  gridModeEnabled: appState.gridModeEnabled,
+  gridSize: appState.gridSize,
+  zoom: appState.zoom,
+  scrollX: appState.scrollX,
+  scrollY: appState.scrollY,
+  selectedElementIds: Object.keys(appState.selectedElementIds).filter(
+    (id) => appState.selectedElementIds[id],
+  ),
+  frameRendering: appState.frameRendering,
+});
+
+const findFrame = (
+  scene: readonly ExcalidrawElement[],
+  frameId: unknown,
+): ExcalidrawFrameElement | undefined => {
+  if (frameId === undefined) return undefined;
+  if (typeof frameId !== "string") throw new Error("frameId must be an element id.");
+
+  const frame = scene.find(
+    (element): element is ExcalidrawFrameElement =>
+      element.id === frameId && element.type === "frame" && !element.isDeleted,
+  );
+  if (!frame) throw new Error(`No frame with id ${JSON.stringify(frameId)}.`);
+
+  return frame;
+};
 
 export const createMcpHandler = (deps: McpHandlerDeps) => {
   const sleep = deps.sleep ?? ((ms) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
@@ -467,6 +614,263 @@ export const createMcpHandler = (deps: McpHandlerDeps) => {
       });
       canvas.api.scrollToContent(placed, { fitToViewport: true, animate: true });
       return { inserted: summarizeElements(placed) };
+    },
+
+    search_elements: async (args) => {
+      const { canvas } = await openCanvas();
+      const includeDeleted = args.includeDeleted === true;
+      const query = typeof args.query === "string" ? args.query : undefined;
+      const type = typeof args.type === "string" ? args.type : undefined;
+      const glob = typeof args.glob === "string" ? args.glob : undefined;
+      const limit = Math.max(1, Math.min(500, numberOr(args.limit, 200)));
+      const matched = canvas.api
+        .getSceneElementsIncludingDeleted()
+        .filter(
+          (element) =>
+            (includeDeleted || !element.isDeleted) && matchesSearch(element, { query, type, glob }),
+        );
+
+      return {
+        total: matched.length,
+        shown: Math.min(matched.length, limit),
+        elements: summarizeElements(matched.slice(0, limit), { includeDeleted }),
+      };
+    },
+
+    get_elements: async (args) => {
+      const { fileId, canvas } = await openCanvas();
+      const includeDeleted = args.includeDeleted === true;
+      const scene = canvas.api.getSceneElementsIncludingDeleted();
+      const result: Record<string, unknown> = { id: fileId, name: nameOf(fileId) };
+
+      if (Array.isArray(args.ids) && args.ids.length > 0) {
+        const wanted = new Set(args.ids.filter((id): id is string => typeof id === "string"));
+        const elements = scene.filter(
+          (element) => wanted.has(element.id) && (includeDeleted || !element.isDeleted),
+        );
+        if (elements.length === 0) throw new Error("No elements match those ids.");
+
+        const found = new Set(elements.map((element) => element.id));
+        result.elements = elements;
+        result.missing = [...wanted].filter((id) => !found.has(id));
+      } else {
+        result.elements = scene.filter((element) => includeDeleted || !element.isDeleted);
+      }
+
+      if (args.includeFiles === true) result.files = canvas.api.getFiles();
+      if (args.includeAppState === true) {
+        result.appState = appStateSummary(canvas.api.getAppState());
+      }
+
+      return result;
+    },
+
+    focus_view: async (args) => {
+      const { canvas } = await openCanvas();
+      const scene = canvas.api.getSceneElementsIncludingDeleted();
+      const scope = scopeOf(scene, args.ids, args.frameId);
+      const live = scope.elements.filter(isLiveElement);
+      if (live.length === 0 && !scope.frame) {
+        throw new Error("The drawing has nothing to focus on.");
+      }
+
+      canvas.api.scrollToContent(scope.frame ?? live, {
+        fitToViewport: true,
+        viewportZoomFactor: 0.9,
+        animate: typeof args.animate === "boolean" ? args.animate : true,
+      });
+
+      return {
+        frameId: scope.frame?.id,
+        count: live.length,
+        ids: live.length <= 100 && !scope.frame ? live.map((element) => element.id) : undefined,
+      };
+    },
+
+    create_table: async (args) => {
+      const columns = Array.isArray(args.columns)
+        ? args.columns.filter((value): value is string => typeof value === "string")
+        : [];
+      const rows = Array.isArray(args.rows)
+        ? args.rows.filter(
+            (row): row is string[] =>
+              Array.isArray(row) && row.every((cell) => typeof cell === "string"),
+          )
+        : [];
+      if (columns.length === 0) throw new Error("columns must be a non-empty list of headers.");
+      if (rows.length === 0) throw new Error("rows must be a non-empty list of rows.");
+      if (rows.some((row) => row.length !== columns.length)) {
+        throw new Error("Every row needs one cell per column.");
+      }
+
+      const highlightColumn =
+        typeof args.highlightColumn === "number" ? args.highlightColumn : undefined;
+      if (
+        highlightColumn !== undefined &&
+        (!Number.isInteger(highlightColumn) ||
+          highlightColumn < 0 ||
+          highlightColumn >= columns.length)
+      ) {
+        throw new Error(`highlightColumn must be an integer from 0 to ${columns.length - 1}.`);
+      }
+
+      const highlightRows = new Set<number>();
+      if (Array.isArray(args.highlightRows)) {
+        for (const row of args.highlightRows) {
+          if (typeof row !== "number" || !Number.isInteger(row) || row < 0 || row >= rows.length) {
+            throw new Error(`highlightRows must be integers from 0 to ${rows.length - 1}.`);
+          }
+          highlightRows.add(row);
+        }
+      }
+
+      const {
+        CaptureUpdateAction,
+        convertToExcalidrawElements,
+        getCommonBounds,
+        newElementWith,
+        fileId,
+        canvas,
+      } = await editableCanvas();
+      const cellPadding = numberOr(args.cellPadding, 12);
+      const maxWidth = numberOr(args.maxWidth, 1000);
+      const headerColor =
+        typeof args.headerColor === "string" && args.headerColor.length > 0
+          ? args.headerColor
+          : "#e9ecef";
+
+      const scene = canvas.api.getSceneElementsIncludingDeleted();
+      const live = scene.filter(isLiveElement);
+      const frame = findFrame(scene, args.frameId);
+      const bounds = live.length > 0 ? getCommonBounds(live) : [0, 0, -GAP, 0];
+      const originX = typeof args.x === "number" ? args.x : frame ? frame.x + 40 : bounds[2] + GAP;
+      const originY = typeof args.y === "number" ? args.y : frame ? frame.y + 60 : bounds[1];
+
+      const measured = new Map<string, number>();
+      const measure = (text: string) => {
+        const cached = measured.get(text);
+        if (cached !== undefined) return cached;
+        const width =
+          convertToExcalidrawElements([{ type: "text", x: 0, y: 0, text, fontSize: 16 }])[0]
+            ?.width ?? 0;
+        measured.set(text, width);
+        return width;
+      };
+      const rawWidths = columns.map((column, index) => {
+        const widest = Math.max(measure(column), ...rows.map((row) => measure(row[index] ?? "")));
+        return Math.max(100, Math.min(widest + cellPadding * 2, 320));
+      });
+      const widths = fitColumnWidths(rawWidths, maxWidth);
+      const headerHeight = 44;
+      const bodyHeight = 40;
+
+      const cellPositions = new Map<string, { row: number; column: number }>();
+      const skeletons: ExcalidrawElementSkeleton[] = [];
+      let y = originY;
+      for (const [rowIndex, row] of [columns, ...rows].entries()) {
+        let x = originX;
+        for (const [columnIndex] of columns.entries()) {
+          const isHeader = rowIndex === 0;
+          const id = newId();
+          let background = isHeader
+            ? headerColor
+            : args.zebra === true && rowIndex % 2 === 0
+              ? "#f8f9fa"
+              : "#ffffff";
+          if (!isHeader && highlightRows.has(rowIndex - 1)) background = "#fff3bf";
+          if (!isHeader && highlightColumn === columnIndex) background = "#d0ebff";
+          cellPositions.set(id, { row: rowIndex, column: columnIndex });
+          skeletons.push({
+            id,
+            type: "rectangle",
+            x,
+            y,
+            width: widths[columnIndex] ?? 100,
+            height: isHeader ? headerHeight : bodyHeight,
+            strokeColor: "#1e1e1e",
+            backgroundColor: background,
+            fillStyle: "solid",
+            strokeWidth: 1,
+            roughness: 0,
+            roundness: null,
+            label: { text: row[columnIndex] ?? "", fontSize: 16 },
+          });
+          x += widths[columnIndex] ?? 100;
+        }
+        y += rowIndex === 0 ? headerHeight : bodyHeight;
+      }
+
+      const converted = convertToExcalidrawElements(skeletons, { regenerateIds: false });
+      const convertedById = new Map(converted.map((element) => [element.id, element]));
+      const rowHeights = [headerHeight, ...rows.map(() => bodyHeight)];
+      for (const [id, cell] of cellPositions) {
+        const element = convertedById.get(id);
+        if (!element) continue;
+        rowHeights[cell.row] = Math.max(rowHeights[cell.row] ?? 0, element.height);
+      }
+
+      const columnLefts: number[] = [];
+      let left = originX;
+      for (const width of widths) {
+        columnLefts.push(left);
+        left += width;
+      }
+
+      const rowTops: number[] = [];
+      let top = originY;
+      for (const height of rowHeights) {
+        rowTops.push(top);
+        top += height;
+      }
+
+      const boxes = new Map<string, { x: number; y: number; width: number; height: number }>();
+      for (const [id, cell] of cellPositions) {
+        boxes.set(id, {
+          x: columnLefts[cell.column] ?? originX,
+          y: rowTops[cell.row] ?? originY,
+          width: widths[cell.column] ?? 100,
+          height: rowHeights[cell.row] ?? bodyHeight,
+        });
+      }
+
+      const placed = converted.map((element) => {
+        const box = boxes.get(element.id);
+        if (box) {
+          const updates = { x: box.x, y: box.y, width: box.width, height: box.height };
+          return newElementWith(element, frame ? { ...updates, frameId: frame.id } : updates);
+        }
+        const containerBox =
+          element.type === "text" && element.containerId
+            ? boxes.get(element.containerId)
+            : undefined;
+
+        if (containerBox) {
+          const updates = {
+            x: containerBox.x + (containerBox.width - element.width) / 2,
+            y: containerBox.y + (containerBox.height - element.height) / 2,
+          };
+          return newElementWith(element, frame ? { ...updates, frameId: frame.id } : updates);
+        }
+
+        return frame ? newElementWith(element, { frameId: frame.id }) : element;
+      });
+
+      assertStillOpen(fileId, canvas);
+      canvas.api.updateScene({
+        elements: [...scene, ...placed],
+        captureUpdate: CaptureUpdateAction.IMMEDIATELY,
+      });
+
+      canvas.api.scrollToContent(placed, { fitToViewport: true, animate: true });
+
+      return {
+        added: summarizeElements(placed),
+        table: {
+          columns: columns.length,
+          rows: rows.length,
+          width: widths.reduce((sum, width) => sum + width, 0),
+        },
+      };
     },
 
     create_drawing: async ({ name }) => {
