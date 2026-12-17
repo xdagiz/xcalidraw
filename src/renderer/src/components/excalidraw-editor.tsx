@@ -168,7 +168,7 @@ const SIDEBAR_TOGGLE_ICONS = {
 
 export const ExcalidrawEditor = ({ fileId }: Props) => {
   const theme = useTheme();
-  const { toggleSidebar, open } = useSidebar();
+  const { toggleSidebar, open, setOpen } = useSidebar();
   const updateSettings = useStore((s) => s.updateSettings);
   const createAndOpenEntry = useStore((s) => s.createAndOpenEntry);
   const pickAndSwitchFolder = useStore((s) => s.pickAndSwitchFolder);
@@ -294,8 +294,21 @@ export const ExcalidrawEditor = ({ fileId }: Props) => {
   const [excalidrawApi, setExcalidrawApi] = useState<ExcalidrawImperativeAPI | null>(null);
   const [presenting, setPresenting] = useState(false);
   const presenterExitRef = useRef<(() => void) | null>(null);
-  const startPresenting = useCallback(() => setPresenting(true), []);
-  const stopPresenting = useCallback(() => setPresenting(false), []);
+  const openRef = useRef(open);
+  const setOpenRef = useRef(setOpen);
+  const sidebarOpenBeforePresenting = useRef(false);
+  const startPresenting = useCallback(() => {
+    sidebarOpenBeforePresenting.current = openRef.current;
+    if (openRef.current) setOpenRef.current(false);
+    setPresenting(true);
+  }, []);
+  const stopPresenting = useCallback(() => {
+    setPresenting(false);
+    if (sidebarOpenBeforePresenting.current) {
+      sidebarOpenBeforePresenting.current = false;
+      setOpenRef.current(true);
+    }
+  }, []);
 
   const libraryAdapter = useMemo(
     () =>
@@ -596,7 +609,6 @@ export const ExcalidrawEditor = ({ fileId }: Props) => {
   }, [isLoadingDrawings, scratch]);
 
   const toggleSidebarRef = useRef(toggleSidebar);
-  const openRef = useRef(open);
   const sidebarButtonRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
@@ -606,6 +618,17 @@ export const ExcalidrawEditor = ({ fileId }: Props) => {
   useEffect(() => {
     openRef.current = open;
   }, [open]);
+
+  useEffect(() => {
+    setOpenRef.current = setOpen;
+  }, [setOpen]);
+
+  useEffect(
+    () => () => {
+      if (sidebarOpenBeforePresenting.current) setOpenRef.current(true);
+    },
+    [],
+  );
 
   const toggleTheme = useCallback(() => {
     void updateSettings({ theme: theme === "dark" ? "light" : "dark" });
