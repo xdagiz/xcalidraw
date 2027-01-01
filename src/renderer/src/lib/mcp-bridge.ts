@@ -220,25 +220,31 @@ const drawingChanged = () =>
 
 const textFields = (element: ExcalidrawElement) => {
   const fields = [element.id];
-  if (element.type === "text") fields.push(element.text);
+  if (element.type === "text") {
+    fields.push(element.text);
+    if (element.originalText) fields.push(element.originalText);
+  }
   if (element.type === "frame" && element.name) fields.push(element.name);
   return fields;
 };
 
+const sameChar = (left: string, right: string) =>
+  left === right || left.toLowerCase() === right.toLowerCase();
+
 export const globMatches = (glob: string, value: string) => {
-  const pattern = glob.toLowerCase();
-  const text = value.toLowerCase();
   let p = 0;
   let t = 0;
   let star = -1;
   let retry = 0;
-  while (t < text.length) {
-    if (p < pattern.length && (pattern[p] === "?" || pattern[p] === text[t])) {
-      p++;
-      t++;
-    } else if (p < pattern.length && pattern[p] === "*") {
+  while (t < value.length) {
+    const patternChar = glob.charAt(p);
+    const textChar = value.charAt(t);
+    if (patternChar === "*") {
       star = p++;
       retry = t;
+    } else if (patternChar === "?" || (patternChar !== "" && sameChar(patternChar, textChar))) {
+      p++;
+      t++;
     } else if (star !== -1) {
       p = star + 1;
       t = ++retry;
@@ -246,8 +252,8 @@ export const globMatches = (glob: string, value: string) => {
       return false;
     }
   }
-  while (pattern[p] === "*") p++;
-  return p === pattern.length;
+  while (glob[p] === "*") p++;
+  return p === glob.length;
 };
 
 export const matchesSearch = (
