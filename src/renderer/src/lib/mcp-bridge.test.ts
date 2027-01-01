@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import {
   createMcpHandler,
   fitColumnWidths,
-  globToRegExp,
+  globMatches,
   matchesSearch,
   normalizeLinearPoints,
   withFreshIds,
@@ -65,6 +65,8 @@ describe("fitColumnWidths", () => {
     expect(widths.reduce((sum, width) => sum + width, 0)).toBe(1000);
     expect(widths.every((width) => width >= 64)).toBe(true);
     expect(fitColumnWidths([100, 100, 100, 100], 240)).toEqual([60, 60, 60, 60]);
+    const fractional = fitColumnWidths([100, 100, 100, 100], 240.5);
+    expect(fractional.reduce((sum, width) => sum + width, 0)).toBeLessThanOrEqual(240.5);
   });
 });
 
@@ -240,9 +242,16 @@ describe("matchesSearch", () => {
     );
   });
 
-  it("escapes regex characters in globs", () => {
-    expect(globToRegExp("a.b").test("a.b")).toBe(true);
-    expect(globToRegExp("a.b").test("axb")).toBe(false);
+  it("treats regex characters in globs literally", () => {
+    expect(globMatches("a.b", "a.b")).toBe(true);
+    expect(globMatches("a.b", "axb")).toBe(false);
+    expect(globMatches("API-*", "api-1")).toBe(true);
+    expect(globMatches("api-?", "API-1")).toBe(true);
+  });
+
+  it("matches repeated wildcards without backtracking", () => {
+    expect(globMatches(`${"*a".repeat(20)}b`, "a".repeat(40))).toBe(false);
+    expect(globMatches(`${"*a".repeat(20)}b`, `${"a".repeat(20)}b`)).toBe(true);
   });
 });
 

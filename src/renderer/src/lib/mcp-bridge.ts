@@ -225,9 +225,29 @@ const textFields = (element: ExcalidrawElement) => {
   return fields;
 };
 
-export const globToRegExp = (glob: string) => {
-  const escaped = glob.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(`^${escaped.replaceAll("\\*", ".*").replaceAll("\\?", ".")}$`, "i");
+export const globMatches = (glob: string, value: string) => {
+  const pattern = glob.toLowerCase();
+  const text = value.toLowerCase();
+  let p = 0;
+  let t = 0;
+  let star = -1;
+  let retry = 0;
+  while (t < text.length) {
+    if (p < pattern.length && (pattern[p] === "?" || pattern[p] === text[t])) {
+      p++;
+      t++;
+    } else if (p < pattern.length && pattern[p] === "*") {
+      star = p++;
+      retry = t;
+    } else if (star !== -1) {
+      p = star + 1;
+      t = ++retry;
+    } else {
+      return false;
+    }
+  }
+  while (pattern[p] === "*") p++;
+  return p === pattern.length;
 };
 
 export const matchesSearch = (
@@ -237,12 +257,12 @@ export const matchesSearch = (
   if (type && element.type !== type) return false;
 
   const needle = query?.trim().toLowerCase();
-  const pattern = glob?.trim() ? globToRegExp(glob.trim()) : null;
+  const pattern = glob?.trim() || null;
   if (!needle && !pattern) return true;
 
   const fields = textFields(element);
   if (needle && !fields.some((field) => field.toLowerCase().includes(needle))) return false;
-  if (pattern && !fields.some((field) => pattern.test(field))) return false;
+  if (pattern && !fields.some((field) => globMatches(pattern, field))) return false;
 
   return true;
 };
@@ -286,6 +306,7 @@ const scopeOf = (
 };
 
 const MIN_COLUMN_WIDTH = 64;
+const glyphSegmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
 export const fitColumnWidths = (
   desired: readonly number[],
@@ -294,27 +315,28 @@ export const fitColumnWidths = (
 ) => {
   const count = desired.length;
   if (count === 0) return [];
-  if (maxWidth < count) {
+  const budget = Math.floor(maxWidth);
+  if (budget < count) {
     throw new Error(`maxWidth must be at least ${count} for ${count} columns.`);
   }
 
-  const floorWidth = Math.min(minWidth, Math.floor(maxWidth / count));
+  const floorWidth = Math.min(minWidth, Math.floor(budget / count));
   const base = desired.map((width) => Math.max(floorWidth, Math.round(width)));
   const total = base.reduce((sum, width) => sum + width, 0);
-  if (total <= maxWidth) return base;
+  if (total <= budget) return base;
 
   const flexible = base.map((width) => width - floorWidth);
   const flexibleTotal = flexible.reduce((sum, width) => sum + width, 0);
-  const available = maxWidth - count * floorWidth;
+  const available = budget - count * floorWidth;
   const exact = flexible.map((width) => (width * available) / flexibleTotal);
   const widths = exact.map((width) => floorWidth + Math.floor(width));
-  let remaining = maxWidth - widths.reduce((sum, width) => sum + width, 0);
+  let remaining = budget - widths.reduce((sum, width) => sum + width, 0);
   const order = exact
     .map((width, index) => ({ index, fraction: width - Math.floor(width) }))
     .toSorted((a, b) => b.fraction - a.fraction || a.index - b.index);
 
   for (const entry of order) {
-    if (remaining === 0) break;
+    if (remaining <= 0) break;
     const current = widths[entry.index];
     if (current === undefined) continue;
     widths[entry.index] = current + 1;
@@ -756,11 +778,28 @@ export const createMcpHandler = (deps: McpHandlerDeps) => {
         measured.set(text, width);
         return width;
       };
+      const glyphs = new Set<string>();
+      for (const label of [columns, ...rows].flat()) {
+        for (const { segment } of glyphSegmenter.segment(label)) glyphs.add(segment);
+      }
+      let minColumnWidth = 0;
+      for (const glyph of glyphs)
+        minColumnWidth = Math.max(minColumnWidth, Math.ceil(measure(glyph)));
+      if (maxWidth < minColumnWidth * columns.length) {
+        throw new Error(
+          `maxWidth must be at least ${minColumnWidth * columns.length} to fit the labels in ${columns.length} columns.`,
+        );
+      }
+
       const rawWidths = columns.map((column, index) => {
         const widest = Math.max(measure(column), ...rows.map((row) => measure(row[index] ?? "")));
         return Math.max(100, Math.min(widest + cellPadding * 2, 320));
       });
-      const widths = fitColumnWidths(rawWidths, maxWidth);
+      const widths = fitColumnWidths(
+        rawWidths,
+        maxWidth,
+        Math.max(MIN_COLUMN_WIDTH, minColumnWidth),
+      );
       const headerHeight = 44;
       const bodyHeight = 40;
 
@@ -833,10 +872,11 @@ export const createMcpHandler = (deps: McpHandlerDeps) => {
         });
       }
 
+      const groupIds = [newId()];
       const placed = converted.map((element) => {
         const box = boxes.get(element.id);
         if (box) {
-          const updates = { x: box.x, y: box.y, width: box.width, height: box.height };
+          const updates = { x: box.x, y: box.y, width: box.width, height: box.height, groupIds };
           return newElementWith(element, frame ? { ...updates, frameId: frame.id } : updates);
         }
         const containerBox =
@@ -848,11 +888,12 @@ export const createMcpHandler = (deps: McpHandlerDeps) => {
           const updates = {
             x: containerBox.x + (containerBox.width - element.width) / 2,
             y: containerBox.y + (containerBox.height - element.height) / 2,
+            groupIds,
           };
           return newElementWith(element, frame ? { ...updates, frameId: frame.id } : updates);
         }
 
-        return frame ? newElementWith(element, { frameId: frame.id }) : element;
+        return newElementWith(element, frame ? { groupIds, frameId: frame.id } : { groupIds });
       });
 
       assertStillOpen(fileId, canvas);
