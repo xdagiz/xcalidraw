@@ -73,6 +73,10 @@ const GUIDE = `# Drawing in xcalidraw
 Edits appear live in the user's open drawing and autosave. The user can undo them with Ctrl+Z.
 
 Workflow: get_open_drawing (or open_drawing / create_drawing) -> add_elements -> get_open_drawing to check.
+list_tree lists drawings and folders. search_elements searches the open drawing by text, id, type or glob.
+get_elements returns full element JSON for the scene or specific ids.
+focus_view moves the viewport to ids, a frame, or everything.
+create_table builds an editable group of elements at once.
 
 ## Element skeletons for add_elements
 Give every element an "id" you choose so you can update, delete or connect it later.
@@ -254,6 +258,98 @@ const buildServer = () => {
         await askEditor("insert_elements", { drawingId, elements: picked.elements, x, y }),
       );
     },
+  );
+
+  server.registerTool(
+    "list_tree",
+    {
+      description: "List every drawing and folder in the user's drawings folder.",
+      annotations: { readOnlyHint: true },
+    },
+    async () =>
+      text(
+        (await listEntries()).map(({ id, name, kind, parentId, modifiedAt, size }) => ({
+          id,
+          name,
+          kind,
+          parentId,
+          modifiedAt,
+          size,
+        })),
+      ),
+  );
+
+  server.registerTool(
+    "search_elements",
+    {
+      description:
+        "Search the open drawing by text, id, or type. Returns compact element summaries.",
+      inputSchema: z.object({
+        query: z.string().max(200).optional(),
+        type: z.string().max(50).optional(),
+        glob: z.string().max(200).optional(),
+        includeDeleted: z.boolean().optional(),
+        limit: z.number().int().min(1).max(500).optional(),
+      }),
+      annotations: { readOnlyHint: true },
+    },
+    async (args) => text(await askEditor("search_elements", args)),
+  );
+
+  server.registerTool(
+    "get_elements",
+    {
+      description:
+        "Read the open drawing's full element JSON, or just the elements with the given ids.",
+      inputSchema: z.object({
+        ids: z.array(z.string()).min(1).max(500).optional(),
+        includeDeleted: z.boolean().optional(),
+        includeFiles: z.boolean().optional(),
+        includeAppState: z.boolean().optional(),
+      }),
+      annotations: { readOnlyHint: true },
+    },
+    async (args) => text(await askEditor("get_elements", args)),
+  );
+
+  server.registerTool(
+    "focus_view",
+    {
+      description:
+        "Move the viewport to elements, a frame, or the whole scene. Omit ids and frameId to fit everything.",
+      inputSchema: z.object({
+        ids: z.array(z.string()).min(1).max(500).optional(),
+        frameId: z.string().optional(),
+        animate: z.boolean().optional(),
+      }),
+      annotations: { readOnlyHint: true },
+    },
+    async (args) => text(await askEditor("focus_view", args)),
+  );
+
+  server.registerTool(
+    "create_table",
+    {
+      description:
+        "Add an editable table to the open drawing. Columns are headers, rows are cell texts.",
+      inputSchema: z.object({
+        columns: z.array(z.string().max(200)).min(1).max(12),
+        rows: z
+          .array(z.array(z.string().max(200)).min(1).max(12))
+          .min(1)
+          .max(100),
+        x: z.number().finite().optional(),
+        y: z.number().finite().optional(),
+        maxWidth: z.number().finite().min(240).max(4000).optional(),
+        cellPadding: z.number().finite().min(4).max(40).optional(),
+        headerColor: z.string().max(64).optional(),
+        zebra: z.boolean().optional(),
+        highlightColumn: z.number().int().min(0).max(11).optional(),
+        highlightRows: z.array(z.number().int().min(0).max(99)).max(100).optional(),
+        frameId: z.string().optional(),
+      }),
+    },
+    async (args) => text(await askEditor("create_table", args)),
   );
 
   return server;
